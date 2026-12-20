@@ -64,7 +64,7 @@ def chunk_document(text: str, source_file: str) -> list[Chunk]:
         section_path = " > ".join(headings)
         # The title and heading are embedded with the text, so a clause such as
         # "the deductible is 500" still says which policy it belongs to.
-        content = f"{title} ({doc_id[1]})\n{section_path}\n\n{body}"
+        content = f"{title} ({doc_id[1]}) > {section_path}\n\n{body}"
         chunks.append(
             Chunk(
                 chunk_id="/".join([doc_id[1].lower(), *map(slug, headings)]),

@@ -34,7 +34,7 @@ def test_one_chunk_per_heading_with_title_and_path():
         ("qm-bt-01/exclusions", "3. Exclusions"),
     ]
     assert {c.doc_title for c in chunks} == {"Boat Policy"}
-    assert chunks[0].content == "Boat Policy (QM-BT-01)\n1. Cover\n\nHull damage is covered."
+    assert chunks[0].content == "Boat Policy (QM-BT-01) > 1. Cover\n\nHull damage is covered."
 
 
 def test_chunk_id_survives_edits_and_renumbering_but_hash_does_not():
