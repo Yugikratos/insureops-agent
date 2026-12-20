@@ -1,7 +1,7 @@
 import pytest
 
 from agent import retrieval
-from agent.retrieval import SearchQuery
+from agent.retrieval import Ranking, SearchQuery
 from tools.search_policies import PolicyChunk
 
 CHUNKS = [
@@ -40,7 +40,12 @@ def searches(monkeypatch):
 @pytest.fixture
 def use_model(monkeypatch):
     def _use(**replies):
-        model = FakeModel({SearchQuery: SearchQuery(query=replies.get("query", "formal terms"))})
+        model = FakeModel(
+            {
+                SearchQuery: SearchQuery(query=replies.get("query", "formal terms")),
+                Ranking: Ranking(chunk_ids=replies.get("ranking", [])),
+            }
+        )
         monkeypatch.setattr(retrieval, "get_chat_model", lambda: model)
         return model
 
@@ -58,3 +63,25 @@ def test_empty_rewrite_falls_back_to_the_question(searches, use_model):
     use_model(query="  ")
     retrieval.retrieve("everyday words")
     assert searches[0][0] == "everyday words"
+
+
+def test_rerank_keeps_the_best_five_of_ten(searches, use_model):
+    model = use_model(ranking=["c9", "c3", "c7", "c1", "c8", "c0"])
+    chunks = retrieval.retrieve("everyday words")
+
+    assert searches[0][1] == 10
+    assert [c.chunk_id for c in chunks] == ["c9", "c3", "c7", "c1", "c8"]
+    prompt = model.asked[Ranking]
+    assert "Question: everyday words" in prompt and "formal terms" not in prompt
+
+
+def test_rerank_ignores_made_up_ids_and_fills_up_in_search_order(searches, use_model):
+    use_model(ranking=["c5", "made-up", "c5"])
+    chunks = retrieval.retrieve("q")
+    assert [c.chunk_id for c in chunks] == ["c5", "c0", "c1", "c2", "c3"]
+
+
+def test_short_result_lists_are_not_reranked(use_model):
+    model = use_model()
+    assert retrieval.rerank("q", CHUNKS[:4]) == CHUNKS[:4]
+    assert Ranking not in model.asked
