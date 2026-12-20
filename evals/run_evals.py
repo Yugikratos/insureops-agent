@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yaml
@@ -96,8 +97,9 @@ def run_rag() -> dict:
         mlflow.log_metrics({f"{name}_n": s["n"] for name, s in summary.items()})
         mlflow.log_dict({"summary": summary, "cases": rows}, "results.json")
         mlflow.flush_trace_async_logging()
-        for row in rows:
-            log_trace_scores(row)
+        # One request per score, so send them in parallel.
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(log_trace_scores, rows))
     return summary
 
 
