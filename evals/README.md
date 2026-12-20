@@ -7,6 +7,7 @@
 
 ```powershell
 python evals/run_evals.py rag
+python evals/run_evals.py rag --status OWNER   # only the owner's questions
 ```
 
 Results go to the MLflow experiment named in `config/rag.yml`. Each run logs the average of every
@@ -20,7 +21,7 @@ A metric is averaged only over the questions it applies to.
 | Metric | Applies to | Score |
 |---|---|---|
 | `retrieval_hit_at_5` | Answerable questions | 1 if every expected section is in the top 5 |
-| `citation_precision` | Answerable questions with a citation | Share of cited sections that were expected |
+| `citation_precision` | Answerable questions with a citation | Share of cited sections that were expected or acceptable |
 | `citation_recall` | Answerable questions | Share of expected sections that were cited |
 | `faithfulness` | Answers, not refusals | Share of claims supported by the retrieved chunks |
 | `grounded_numbers` | Answers containing a figure | 1 if every figure is accounted for |
@@ -32,20 +33,36 @@ A metric is averaged only over the questions it applies to.
 ### The judge
 
 `faithfulness` and `premise_correction` use a judge model, `databricks-llama-4-maverick`. It is not
-the agent's model, so it should not share the agent's blind spots. Qwen 3.5 122B was also tried, but
-its structured output needs extra parsing code.
+the agent's model, so it should not share the agent's blind spots.
 
-**Do not rely on `faithfulness` yet.** When this judge rescored the answers from the first
-34-question run, it passed all of them, including one wrong answer and nine with an invented `$`.
-Check it against human labels first, as described below.
-
-For `faithfulness`, the judge splits the answer into claims and marks each as supported or not. Code
-computes the score from those marks. Facts repeated from the question are not claims, and correcting
-a false assumption counts as a supported claim.
+For `faithfulness`, the judge splits the answer into atomic claims and gives a verbatim quote for each
+one, or no quote. Code then checks that the quote is an exact part of a retrieved chunk. A claim
+without a matching quote is unsupported. The score is supported claims divided by all claims.
 
 For `premise_correction`, the judge compares the answer with the `correction` in the golden set.
 
 The prompts are in [judges/](judges/).
+
+**Do not rely on `faithfulness` yet.** It makes mistakes in both directions:
+
+- **It accepts wrong answers.** It fails 8 of the 9 negative controls. The quote is real, but it does
+  not prove the claim: the judge accepts "up to 50,000" as proof of "up to $50,000".
+- **It rejects right answers.** It sometimes shortens a quote with "..." or joins two passages, so the
+  exact match fails.
+
+### Negative controls
+
+[judges/negative_controls.yaml](judges/negative_controls.yaml) holds nine answers that are known to be
+wrong. The test fails if the judge scores any of them above 0.5:
+
+```powershell
+pytest -m slow
+```
+
+It calls the judge model, so normal test runs leave it out. The "Judge controls" workflow runs it
+nightly or by hand. That needs the workflow on `main`, three repository secrets (`DATABRICKS_HOST`,
+`DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET`) and the variable `DATABRICKS_TESTS_ENABLED` set to
+`true`.
 
 ### Checking the judge against a human
 
@@ -64,12 +81,12 @@ a rough picture, not a precise rate.
 It is plain code with no model. It compares numbers, currency symbols and names, and the unit after
 a number. "Two years" matches "2 years", and "business days" does not match "days".
 
-A number also passes if it is in the question, or if one step of +, -, x, / or percentage produces it
-from two numbers in the cited chunks or the question. Currencies and units get no such allowance:
-they must be in the cited chunks.
+A number also passes if it is in the question, or if the answer shows the calculation, as in "50% of
+350,000 is 175,000", and both operands are in the same cited chunk. Currencies and units must always
+be in the cited chunks.
 
-The arithmetic check can be too generous. If the chunks mention 10,000 and 50,000, an invented 60,000
-passes because it is their sum.
+This is strict on purpose, so some right answers fail: a result given without its calculation, and a
+calculation that uses an amount from the question.
 
 The check knows clause references such as "QM-CL-01 2.1" and "section 2.1", but not a clause number
 written after a chunk ID, such as "qm-cl-01/late-reporting 2.1". Those fail even when they are real.

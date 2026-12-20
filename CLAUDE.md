@@ -29,8 +29,8 @@ The repository owner writes or reworks these three parts:
 1. Supervisor routing: `route` in `agent/supervisor.py`
 2. DataOps triage reasoning: `agent/agents/dataops.py`
 3. Evaluation design: cases, scorers and thresholds in `evals/`. The owner chose the
-   rag metrics. Questions marked DRAFT await the owner's review. Never write OWNER questions or
-   create `evals/thresholds.yaml`.
+   rag metrics. Questions marked DRAFT await the owner's review. Never write OWNER questions,
+   fill in `human_label`, or create `evals/thresholds.yaml`.
 
 Leave the `TODO(owner)` markers in place. Do not fill them in.
 
@@ -62,6 +62,8 @@ python evals/run_evals.py rag       # needs the agent and evals extras
 ## Conventions
 
 - Work on a branch and open a PR. Never push to `main`.
+- Commit only with `python scripts/commit.py -m "..."`, run with the `.venv` Python. Never use
+  `--no-verify`.
 - Data-quality rules live only in `pipeline/dq_rules.py`. Each issue the generator can inject must
   map to one rule in `ISSUE_TO_RULE`.
 - Expectations must return true or false, never null.

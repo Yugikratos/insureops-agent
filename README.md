@@ -104,9 +104,10 @@ The Policy agent answers from twelve policy documents, or refuses.
 1. A job splits each document into one chunk per section and loads a Delta table. Only changed
    sections are updated, so only those are embedded again.
 2. AI Search keeps an index in sync with that table, using Databricks-managed embeddings.
-3. The model rewrites the question into policy terms, because staff and documents use different words.
-4. `search_policies` returns ten sections by hybrid (vector and keyword) search, and the model keeps
-   the five that best answer the original question.
+3. A small model rewrites the question into policy terms, because staff and documents use different
+   words. Meanwhile, `search_policies` runs a hybrid (vector and keyword) search on the original.
+4. The rewritten question is searched too, the results are merged, and the small model keeps the five
+   sections that best answer the original question. If it fails, the main model takes over.
 5. The model answers using only those sections and lists the chunk IDs it relied on.
 6. Code checks each ID against what was retrieved and fills in the document and section names.
    An answer with no valid citation becomes a refusal.
@@ -130,6 +131,12 @@ $env:DATABRICKS_CONFIG_PROFILE = "insureops"
 databricks bundle deploy
 databricks bundle run daily_batch    # adds the next day's batch; use --params days=14 to add more
 databricks bundle run policy_index   # chunks the policy documents and syncs the index
+```
+
+To commit, stage your files and use the helper. It refuses if lint, formatting or a fast test fails:
+
+```powershell
+python scripts/commit.py -m "Describe the change"
 ```
 
 To run the Policy agent evaluation:
