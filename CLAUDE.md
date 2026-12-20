@@ -66,5 +66,6 @@ python evals/run_evals.py rag       # needs the agent and evals extras
   map to one rule in `ISSUE_TO_RULE`.
 - Expectations must return true or false, never null.
 - Search, index and experiment names live only in `config/rag.yml`.
-- Do not tune the Policy prompt against `evals/golden/rag.yaml`. Use other questions for that.
+- Try prompt changes on questions outside `evals/golden/rag.yaml`. Use the golden set only to
+  measure, and never put its wording into a prompt.
 - The dev target prefixes schemas, so `insureops_bronze` deploys as `dev_insureops_bronze`.

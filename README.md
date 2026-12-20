@@ -104,11 +104,13 @@ The Policy agent answers from twelve policy documents, or refuses.
 1. A job splits each document into one chunk per section and loads a Delta table. Only changed
    sections are updated, so only those are embedded again.
 2. AI Search keeps an index in sync with that table, using Databricks-managed embeddings.
-3. `search_policies` returns the five best sections by hybrid (vector and keyword) search.
-4. The model answers using only those sections and lists the chunk IDs it relied on.
-5. Code checks each ID against what was retrieved and fills in the document and section names.
+3. The model rewrites the question into policy terms, because staff and documents use different words.
+4. `search_policies` returns ten sections by hybrid (vector and keyword) search, and the model keeps
+   the five that best answer the original question.
+5. The model answers using only those sections and lists the chunk IDs it relied on.
+6. Code checks each ID against what was retrieved and fills in the document and section names.
    An answer with no valid citation becomes a refusal.
-6. If the documents cover only part of a question, the agent answers that part and lists the rest
+7. If the documents cover only part of a question, the agent answers that part and lists the rest
    in `missing_info`.
 
 Each step is traced in MLflow with its chunk IDs. Index and endpoint names are set in

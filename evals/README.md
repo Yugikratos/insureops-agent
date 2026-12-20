@@ -23,34 +23,70 @@ A metric is averaged only over the questions it applies to.
 | `citation_precision` | Answerable questions with a citation | Share of cited sections that were expected |
 | `citation_recall` | Answerable questions | Share of expected sections that were cited |
 | `faithfulness` | Answers, not refusals | Share of claims supported by the retrieved chunks |
-| `grounded_numbers` | Answers containing a figure | 1 if every figure is in the cited chunks |
+| `grounded_numbers` | Answers containing a figure | 1 if every figure is accounted for |
 | `refusal_accuracy` | All questions | 1 if the agent refused exactly when it should |
 | `partial_answer_accuracy` | Partly answerable questions | 1 if it answered and filled in `missing_info` |
+| `premise_correction` | False-premise questions | 1 if the answer corrects the false assumption |
+| `missing_info_flagged` | Answerable questions | 1 unless a needed section was missed and not flagged |
 
-### How `faithfulness` works
+### The judge
 
-A judge model, `databricks-gpt-oss-120b`, splits the answer into claims and marks each one as
-supported or not. The score is computed in code from those marks. The prompt is
-[judges/faithfulness.md](judges/faithfulness.md).
+`faithfulness` and `premise_correction` use a judge model, `databricks-llama-4-maverick`. It is not
+the agent's model, so it should not share the agent's blind spots. In a small trial it caught an
+invented `$` that the agent's own model and Llama 3.3 70B accepted. Qwen 3.5 122B was also tried,
+but it accepted the `$` too and its structured output could not be parsed without extra code.
 
-The agent uses the same model by default, so the judge may share its blind spots. In a trial, the
-judge caught a wrong limit but accepted an invented `$`, although its prompt forbids that.
+For `faithfulness`, the judge splits the answer into claims and marks each as supported or not. Code
+computes the score from those marks. Facts repeated from the question are not claims, and correcting
+a false assumption counts as a supported claim.
+
+For `premise_correction`, the judge compares the answer with the `correction` in the golden set.
+
+The prompts are in [judges/](judges/).
+
+### Checking the judge against a human
+
+[judges/calibration.yaml](judges/calibration.yaml) holds ten answers from the first 34-question run.
+Fill in each `human_label`, then run:
+
+```powershell
+python evals/judge_agreement.py
+```
+
+It reports how often the judge and the human agree, and explains each disagreement. Ten answers give
+a rough picture, not a precise rate.
 
 ### How `grounded_numbers` works
 
 It is plain code with no model. It compares numbers, currency symbols and names, and the unit after
 a number. "Two years" matches "2 years", and "business days" does not match "days".
 
-It is strict. These also fail, even when the answer is right:
+A number also passes if it is in the question, or if one step of +, -, x, / or percentage produces it
+from two numbers in the cited chunks or the question. Currencies and units get no such allowance:
+they must be in the cited chunks.
 
-- a figure worked out from others, such as 8,200 - 500 = 7,700
-- a figure repeated from the question that is not in the cited chunks
+The arithmetic check can be too generous. If the chunks mention 10,000 and 50,000, an invented 60,000
+passes because it is their sum. `faithfulness` should catch that case.
+
+### How `missing_info_flagged` works
+
+It asks whether the agent noticed that search had failed. It passes when every needed section was
+retrieved. If one was missed, it passes only when `missing_info` is filled in. A refusal has no
+`missing_info`, so refusing after a failed search scores 0.
 
 ## What is not measured
 
-- Whether an answer to a false-premise question really corrects the premise. The expected correction
-  is written in the golden set for a reviewer to check.
 - Whether `missing_info` names the right thing, or is filled in when nothing is missing.
+- Performance on unseen questions. The search changes were chosen after reading failures in this
+  golden set, so its scores are likely to be higher than for new questions.
+
+## Testing one search change
+
+```powershell
+python evals/run_evals.py rag --retrieval-only --label my-change
+```
+
+This runs only the search steps and reports `retrieval_hit_at_5`.
 
 ## Thresholds
 
