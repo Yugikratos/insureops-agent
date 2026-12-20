@@ -1,19 +1,22 @@
 import csv
+import random
 from collections import Counter
+from dataclasses import asdict
 from datetime import date, timedelta
 
 import pytest
 
-from generator.config import GeneratorConfig, IssueRates
-from generator.core import InsuranceGenerator, entitled_amount
-from generator.writer import write_batches
+import generate
+from generator.config import GeneratorConfig, IssueLimits
+from generator.core import InsuranceGenerator, entitled_amount, inject_issues
+from generator.writer import next_batch_day, write_batches
 
 START = date(2026, 1, 1)
 DAY = START + timedelta(days=3)
 
 
-def make(issues: IssueRates | None = None, **kwargs) -> InsuranceGenerator:
-    config = GeneratorConfig(issues=issues or IssueRates.none(), **kwargs)
+def make(issues: IssueLimits | None = None, **kwargs) -> InsuranceGenerator:
+    config = GeneratorConfig(issues=issues or IssueLimits.none(), **kwargs)
     return InsuranceGenerator(config, START)
 
 
@@ -52,9 +55,15 @@ def test_policies_reference_existing_customers():
 
 
 def test_injected_counts_match_the_data():
-    rates = IssueRates(0.05, 0.04, 0.03, 0.02, 0.01)
-    gen = make(rates, claims_per_day=200)
-    batch = gen.claims(DAY)
+    gen = make()
+    counts = {
+        "null_policy_id": 10,
+        "duplicate_claim": 8,
+        "future_loss_date": 6,
+        "orphan_policy": 4,
+        "negative_amount": 2,
+    }
+    batch = inject_issues(gen.claims(DAY).rows, counts, random.Random(0), DAY)
     policies = known_policies(gen, DAY)
     ids = Counter(r["claim_id"] for r in batch.rows)
 
@@ -67,25 +76,27 @@ def test_injected_counts_match_the_data():
         ),
         "negative_amount": sum(r["claim_amount"] < 0 for r in batch.rows),
     }
-    assert found == batch.injected
-    assert found == {
-        "null_policy_id": 10,
-        "duplicate_claim": 8,
-        "future_loss_date": 6,
-        "orphan_policy": 4,
-        "negative_amount": 2,
-    }
+    assert found == batch.injected == counts
 
 
-@pytest.mark.parametrize("kwargs", [{"null_policy_id": -0.1}, {"duplicate_claim": 1.1}])
-def test_rates_outside_range_are_rejected(kwargs):
-    with pytest.raises(ValueError, match="between 0 and 1"):
-        IssueRates(**kwargs)
+def test_issue_counts_vary_by_day_within_limits_and_are_reproducible():
+    limits = IssueLimits(5, 4, 3, 2, 0)
+    days = [START + timedelta(days=n) for n in range(60)]
+    counts = [make(limits).issue_counts(d) for d in days]
+
+    assert counts == [make(limits).issue_counts(d) for d in days]
+    for issue, limit in asdict(limits).items():
+        assert {c[issue] for c in counts} == set(range(limit + 1))
 
 
-def test_rates_summing_over_one_are_rejected():
-    with pytest.raises(ValueError, match="sum to 1"):
-        IssueRates(null_policy_id=0.6, duplicate_claim=0.6)
+def test_negative_limit_is_rejected():
+    with pytest.raises(ValueError, match="0 or more"):
+        IssueLimits(null_policy_id=-1)
+
+
+def test_limits_above_the_daily_claims_are_rejected():
+    with pytest.raises(ValueError, match="claims_per_day"):
+        make(IssueLimits(null_policy_id=11), claims_per_day=10)
 
 
 def test_day_before_book_start_is_rejected():
@@ -99,12 +110,33 @@ def test_entitled_amount(assessed, expected):
 
 
 def test_files_are_written_per_day_and_entity(tmp_path):
-    gen = make(IssueRates(0.1, 0, 0, 0, 0), claims_per_day=50)
+    gen = make(IssueLimits(5, 0, 0, 0, 0), claims_per_day=50)
     written, injected = write_batches(gen, tmp_path, START, days=2)
 
     assert len(list(tmp_path.rglob("*.csv"))) == 6
-    with (tmp_path / "claims" / "batch_date=2026-01-01" / "claims.csv").open() as f:
-        rows = list(csv.DictReader(f))
+    blanks = 0
+    for path in (tmp_path / "claims").rglob("*.csv"):
+        with path.open() as f:
+            blanks += sum(r["policy_id"] == "" for r in csv.DictReader(f))
     assert written["claims"] == 100
-    assert injected["null_policy_id"] == 10
-    assert sum(r["policy_id"] == "" for r in rows) == 5
+    assert blanks == injected["null_policy_id"] > 0
+
+
+def test_each_run_adds_the_next_day_and_leaves_earlier_files_alone(tmp_path):
+    run = ["--out", str(tmp_path), "--book-start", START.isoformat()]
+    first = tmp_path / "claims" / f"batch_date={START}" / "claims.csv"
+
+    generate.main([*run, "--days", "2"])
+    marked = first.read_bytes() + b"marker"
+    first.write_bytes(marked)
+    generate.main(run)
+
+    folders = sorted(p.name for p in (tmp_path / "claims").iterdir())
+    assert folders == [f"batch_date=2026-01-0{n}" for n in (1, 2, 3)]
+    assert first.read_bytes() == marked
+
+
+def test_partly_written_day_is_generated_again(tmp_path):
+    write_batches(make(), tmp_path, START, days=1)
+    (tmp_path / "customers" / "batch_date=2026-01-02").mkdir()
+    assert next_batch_day(tmp_path, START) == START + timedelta(days=1)

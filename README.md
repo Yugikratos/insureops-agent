@@ -82,7 +82,8 @@ sequenceDiagram
 
 ## Data quality
 
-The generator corrupts a set share of claims, and each issue has one rule that must catch it.
+Each run adds the next day's batch. For each issue, the generator corrupts a random number of claims
+up to a set limit, repeatable for a given date, and one rule must catch them.
 Because the injected counts are known, they can be compared with what the pipeline reports.
 
 | Injected issue | Rule on `silver.claims` | Action |
