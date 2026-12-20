@@ -1,6 +1,7 @@
 """Run an evaluation suite and log the results to MLflow.
 
-Only the rag suite is implemented. There are no pass thresholds yet: the owner sets them.
+Only the rag suite is implemented. It reports scores and never passes or fails: the owner
+will add thresholds in evals/thresholds.yaml.
 
 Example: python evals/run_evals.py rag
 """
@@ -14,8 +15,6 @@ from pathlib import Path
 
 import yaml
 
-from rag_metrics import score_case, summarise
-
 GOLDEN = Path(__file__).parent / "golden"
 SUITES = ("sql", "rag", "triage")
 
@@ -26,53 +25,80 @@ def load_cases(suite: str) -> list[dict]:
     return [c for c in cases if not c.get("template")]
 
 
-def run_rag() -> dict[str, float]:
+def log_trace_scores(row: dict) -> None:
+    """Attach each score to the question's trace, with the reason when it is below 1."""
+    import mlflow
+    from mlflow.entities import AssessmentSource
+
+    from scorers import JUDGE_MODEL
+
+    code = AssessmentSource(source_type="CODE", source_id="evals/scorers.py")
+    judge = AssessmentSource(source_type="LLM_JUDGE", source_id=JUDGE_MODEL)
+    for metric, value in row["scores"].items():
+        if value is not None:
+            mlflow.log_feedback(
+                trace_id=row["trace_id"],
+                name=metric,
+                value=value,
+                source=judge if metric == "faithfulness" else code,
+                rationale=row["reasons"].get(metric),
+            )
+
+
+def run_rag() -> dict:
     import mlflow
 
     from agent.agents import policy
     from agent.settings import LLMSettings, rag_settings
+    from scorers import JUDGE_MODEL, JUDGE_PROMPT, score_case, summarise
 
     cases = load_cases("rag")
     settings = rag_settings()
     mlflow.set_tracking_uri("databricks")
     mlflow.set_experiment(settings.mlflow_experiment)
 
-    rows, scores = [], []
+    rows = []
     with mlflow.start_run(run_name="policy-rag"):
         mlflow.log_params(
             {
                 "model": LLMSettings.from_env().model,
+                "judge_model": JUDGE_MODEL,
                 "top_k": policy.TOP_K,
                 "query_type": settings.search_query_type,
                 "cases": len(cases),
-                "draft_cases": Counter(c["status"] for c in cases)["DRAFT"],
+                **{f"{k.lower()}_cases": n for k, n in Counter(c["status"] for c in cases).items()},
             }
         )
         mlflow.log_text(policy.SYSTEM_PROMPT, "system_prompt.txt")
+        mlflow.log_artifact(str(JUDGE_PROMPT))
         mlflow.log_artifact(str(GOLDEN / "rag.yaml"))
         for case in cases:
             result, chunks = policy.answer_with_context(case["question"])
-            score = score_case(
-                case,
-                retrieved=[(c.doc, c.section) for c in chunks],
-                cited=[(c.doc, c.section) for c in result.citations],
-                refused=result.refused,
-            )
-            scores.append(score)
+            trace_id = mlflow.get_last_active_trace_id()
+            scores, reasons = score_case(case, result, chunks)
             rows.append(
                 {
                     "id": case["id"],
+                    "type": case["type"],
+                    "status": case["status"],
                     "question": case["question"],
-                    **result.model_dump(),
-                    "retrieved": [c.chunk_id for c in chunks],
-                    **score,
+                    "result": result.model_dump(),
+                    "retrieved": [{"chunk_id": c.chunk_id, "score": c.score} for c in chunks],
+                    "scores": scores,
+                    "reasons": reasons,
+                    "trace_id": trace_id,
                 }
             )
-            print(json.dumps(rows[-1], ensure_ascii=False))
-        metrics = summarise(scores)
-        mlflow.log_metrics(metrics)
-        mlflow.log_dict({"cases": rows}, "results.json")
-    return metrics
+            print(json.dumps(rows[-1], ensure_ascii=False), flush=True)
+
+        summary = summarise([r["scores"] for r in rows])
+        mlflow.log_metrics({name: s["mean"] for name, s in summary.items()})
+        mlflow.log_metrics({f"{name}_n": s["n"] for name, s in summary.items()})
+        mlflow.log_dict({"summary": summary, "cases": rows}, "results.json")
+        mlflow.flush_trace_async_logging()
+        for row in rows:
+            log_trace_scores(row)
+    return summary
 
 
 def main() -> None:
