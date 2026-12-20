@@ -1,0 +1,6 @@
+- id: sql-template
+  template: true
+  question: "Which region had the highest total paid in a given month?"
+  expected_tables: [claims_summary]
+  expected_sql: ""
+  expected_result: null

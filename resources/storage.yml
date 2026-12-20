@@ -1,0 +1,25 @@
+resources:
+  schemas:
+    bronze:
+      catalog_name: ${var.catalog}
+      name: ${var.schema_prefix}_bronze
+      comment: Raw insurance batches and the landing volume
+    silver:
+      catalog_name: ${var.catalog}
+      name: ${var.schema_prefix}_silver
+      comment: Typed and validated insurance records
+    gold:
+      catalog_name: ${var.catalog}
+      name: ${var.schema_prefix}_gold
+      comment: Claims reporting tables
+    ops:
+      catalog_name: ${var.catalog}
+      name: ${var.schema_prefix}_ops
+      comment: Pipeline event log and agent tools
+
+  volumes:
+    landing:
+      catalog_name: ${var.catalog}
+      schema_name: ${resources.schemas.bronze.name}
+      name: landing
+      comment: Daily CSV batches from the synthetic data generator

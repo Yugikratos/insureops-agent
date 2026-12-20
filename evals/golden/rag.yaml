@@ -1,0 +1,5 @@
+- id: rag-template
+  template: true
+  question: "Is gradual water damage covered under a homeowners policy?"
+  expected_facts: []
+  expected_citations: []

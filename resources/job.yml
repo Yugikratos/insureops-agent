@@ -1,0 +1,39 @@
+resources:
+  jobs:
+    daily_batch:
+      name: insureops-daily-batch
+      description: Writes synthetic batches to the landing volume, then runs the pipeline
+      max_concurrent_runs: 1
+      schedule:
+        quartz_cron_expression: "0 0 6 * * ?"
+        timezone_id: UTC
+      parameters:
+        - name: first_day
+          default: ${var.book_start}
+        - name: days
+          default: "14"
+      tasks:
+        - task_key: generate
+          environment_key: generator
+          spark_python_task:
+            python_file: ../data/generate.py
+            parameters:
+              - --out
+              - /Volumes/${var.catalog}/${resources.schemas.bronze.name}/${resources.volumes.landing.name}
+              - --book-start
+              - ${var.book_start}
+              - --first-day
+              - "{{job.parameters.first_day}}"
+              - --days
+              - "{{job.parameters.days}}"
+        - task_key: pipeline
+          depends_on:
+            - task_key: generate
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.insurance.id}
+      environments:
+        - environment_key: generator
+          spec:
+            environment_version: "4"
+            dependencies:
+              - faker==40.83.0

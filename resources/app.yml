@@ -1,0 +1,6 @@
+resources:
+  apps:
+    insureops:
+      name: insureops-dev
+      description: Chat, incidents and approvals for the InsureOps agents
+      source_code_path: ../app

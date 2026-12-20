@@ -1,0 +1,6 @@
+- id: triage-template
+  template: true
+  failed_rule: policy_exists
+  expected_root_cause: ""
+  expected_upstream_table: ""
+  fix_must_include: []
