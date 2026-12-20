@@ -12,8 +12,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import yaml
@@ -28,6 +31,17 @@ def load_cases(suite: str) -> list[dict]:
     return [c for c in cases if not c.get("template")]
 
 
+def with_retry(call: Callable[[], object], attempts: int = 3, wait_seconds: float = 2) -> None:
+    for attempt in range(1, attempts + 1):
+        try:
+            call()
+            return
+        except Exception:
+            if attempt == attempts:
+                raise
+            time.sleep(wait_seconds)
+
+
 def log_trace_scores(row: dict) -> None:
     """Attach each score to the question's trace, with the reason when it is below 1."""
     import mlflow
@@ -39,13 +53,15 @@ def log_trace_scores(row: dict) -> None:
     judge = AssessmentSource(source_type="LLM_JUDGE", source_id=JUDGE_MODEL)
     for metric, value in row["scores"].items():
         if value is not None:
-            mlflow.log_feedback(
+            feedback = partial(
+                mlflow.log_feedback,
                 trace_id=row["trace_id"],
                 name=metric,
                 value=value,
                 source=judge if metric in JUDGED_METRICS else code,
                 rationale=row["reasons"].get(metric),
             )
+            with_retry(feedback)
 
 
 def use_experiment() -> None:
@@ -136,8 +152,9 @@ def run_rag() -> dict:
         mlflow.log_metrics({f"{name}_n": s["n"] for name, s in summary.items()})
         mlflow.log_dict({"summary": summary, "cases": rows}, "results.json")
         mlflow.flush_trace_async_logging()
-        # One request per score, so send them in parallel.
-        with ThreadPoolExecutor(8) as pool:
+        # One request per score, so send them in parallel. Keep the pool small: each request may
+        # ask the Databricks CLI for a token, and too many at once makes some of them fail.
+        with ThreadPoolExecutor(3) as pool:
             list(pool.map(log_trace_scores, rows))
     return summary
 

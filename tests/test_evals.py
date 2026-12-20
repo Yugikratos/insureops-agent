@@ -6,7 +6,7 @@ from agent.agents.policy import Citation, PolicyAnswer, RetrievalSignal
 from chunking import chunk_folder
 from grounded_numbers import has_figures, ungrounded_figures
 from judge_agreement import compare, load_calibration, load_chunks
-from run_evals import load_cases
+from run_evals import load_cases, with_retry
 from scorers import (
     ClaimVerdict,
     PremiseVerdict,
@@ -261,3 +261,21 @@ def test_summary_averages_only_where_a_metric_applies():
     assert summary["refusal_accuracy"] == {"mean": 0.5, "n": 2}
     assert summary["citation_recall"] == {"mean": 1.0, "n": 1}
     assert "partial_answer_accuracy" not in summary
+
+
+@pytest.mark.parametrize(("failures", "succeeds"), [(0, True), (2, True), (3, False)])
+def test_with_retry_gives_up_after_three_attempts(failures, succeeds):
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) <= failures:
+            raise ConnectionError("401")
+
+    if succeeds:
+        with_retry(flaky, wait_seconds=0)
+        assert len(calls) == failures + 1
+    else:
+        with pytest.raises(ConnectionError):
+            with_retry(flaky, wait_seconds=0)
+        assert len(calls) == 3
