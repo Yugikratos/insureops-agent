@@ -32,9 +32,12 @@ A metric is averaged only over the questions it applies to.
 ### The judge
 
 `faithfulness` and `premise_correction` use a judge model, `databricks-llama-4-maverick`. It is not
-the agent's model, so it should not share the agent's blind spots. In a small trial it caught an
-invented `$` that the agent's own model and Llama 3.3 70B accepted. Qwen 3.5 122B was also tried,
-but it accepted the `$` too and its structured output could not be parsed without extra code.
+the agent's model, so it should not share the agent's blind spots. Qwen 3.5 122B was also tried, but
+its structured output needs extra parsing code.
+
+**Do not rely on `faithfulness` yet.** When this judge rescored the answers from the first
+34-question run, it passed all of them, including one wrong answer and nine with an invented `$`.
+Check it against human labels first, as described below.
 
 For `faithfulness`, the judge splits the answer into claims and marks each as supported or not. Code
 computes the score from those marks. Facts repeated from the question are not claims, and correcting
@@ -66,7 +69,10 @@ from two numbers in the cited chunks or the question. Currencies and units get n
 they must be in the cited chunks.
 
 The arithmetic check can be too generous. If the chunks mention 10,000 and 50,000, an invented 60,000
-passes because it is their sum. `faithfulness` should catch that case.
+passes because it is their sum.
+
+The check knows clause references such as "QM-CL-01 2.1" and "section 2.1", but not a clause number
+written after a chunk ID, such as "qm-cl-01/late-reporting 2.1". Those fail even when they are real.
 
 ### How `missing_info_flagged` works
 
