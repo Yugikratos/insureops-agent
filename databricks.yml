@@ -4,6 +4,7 @@ bundle:
   name: insureops-agent
 
 include:
+  - config/*.yml
   - resources/*.yml
 
 variables:
@@ -20,7 +21,7 @@ variables:
 sync:
   exclude:
     - tests/**
-    - docs/**
+    - docs/*.md
 
 targets:
   dev:

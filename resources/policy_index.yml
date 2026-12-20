@@ -1,0 +1,44 @@
+resources:
+  vector_search_endpoints:
+    policies:
+      name: ${var.search_endpoint}
+      endpoint_type: STANDARD
+
+  jobs:
+    policy_index:
+      name: insureops-policy-index
+      description: Chunks the policy documents into Delta, then builds or syncs the AI Search index
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: build_chunks
+          environment_key: rag
+          spark_python_task:
+            python_file: ../rag/build_chunks.py
+            parameters:
+              - --docs
+              - ${workspace.file_path}/docs/policies
+              - --table
+              - ${var.policy_chunks_table}
+        # The index is created here, not as a bundle resource, because its source table
+        # does not exist until build_chunks has run once.
+        - task_key: sync_index
+          depends_on:
+            - task_key: build_chunks
+          environment_key: rag
+          spark_python_task:
+            python_file: ../rag/sync_index.py
+            parameters:
+              - --endpoint
+              - ${var.search_endpoint}
+              - --table
+              - ${var.policy_chunks_table}
+              - --index
+              - ${var.policy_index}
+              - --embedding-model
+              - ${var.embedding_model}
+      environments:
+        - environment_key: rag
+          spec:
+            environment_version: "4"
+            dependencies:
+              - databricks-sdk==0.178.0
