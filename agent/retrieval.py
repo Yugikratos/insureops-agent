@@ -27,15 +27,14 @@ with the terms such documents would use, adding a close synonym where the exact 
 
 Write one line of at most 30 words."""
 
-
 RERANK_PROMPT = """\
 You choose which extracts from insurance policy documents are most useful for answering a question \
 from insurance staff.
 
 First split the question into the separate things it asks. Then list chunk_ids, most useful first:
 
-- Put an extract that states the rule, figure or condition asked for above one that only shares the \
-topic.
+- Put an extract that states the rule, figure or condition asked for above one that only shares \
+the topic.
 - Make sure each part of the question has its best extract near the top. Do not fill the top with \
 several extracts about the same part.
 - An extract that limits or changes another extract's rule for this case is useful too.
