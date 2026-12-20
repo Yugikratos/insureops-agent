@@ -14,8 +14,10 @@ from agent.agents.policy import PolicyAnswer
 from grounded_numbers import has_figures, ungrounded_figures
 from tools.search_policies import PolicyChunk
 
-JUDGE_MODEL = "databricks-gpt-oss-120b"
-JUDGE_PROMPT = Path(__file__).parent / "judges" / "faithfulness.md"
+# Not the agent's model, so that the judge does not share its blind spots.
+JUDGE_MODEL = "databricks-llama-4-maverick"
+JUDGES = Path(__file__).parent / "judges"
+JUDGED_METRICS = ("faithfulness", "premise_correction")
 METRICS = (
     "retrieval_hit_at_5",
     "citation_precision",
@@ -24,6 +26,8 @@ METRICS = (
     "grounded_numbers",
     "refusal_accuracy",
     "partial_answer_accuracy",
+    "premise_correction",
+    "missing_info_flagged",
 )
 
 Section = tuple[str, str]
@@ -39,41 +43,67 @@ class Verdict(BaseModel):
     claims: list[ClaimVerdict] = Field(description="Every factual claim in the answer")
 
 
+class PremiseVerdict(BaseModel):
+    reason: str
+    corrected: bool
+
+
 def expected_sections(case: dict) -> set[Section]:
     return {(e["doc"], e["section"]) for e in case["expected"]}
 
 
-def judge_prompt(question: str, answer: str, chunks: list[PolicyChunk]) -> str:
-    sources = "\n\n".join(f'<extract id="{c.chunk_id}">\n{c.content}\n</extract>' for c in chunks)
-    values = {"sources": sources, "question": question, "answer": answer}
-    # One pass, so placeholder-like text inside a question or answer is left alone.
-    template = JUDGE_PROMPT.read_text(encoding="utf-8")
+def missed_sections(case: dict, chunks: list[PolicyChunk]) -> set[Section]:
+    """Sections the question needs that were not retrieved."""
+    return expected_sections(case) - {(c.doc, c.section) for c in chunks}
+
+
+def names(sections: set[Section]) -> str:
+    return "; ".join(" / ".join(s) for s in sorted(sections))
+
+
+def fill_prompt(judge: str, **values: str) -> str:
+    """Fill a judge prompt in one pass, so placeholder-like text in a value is left alone."""
+    template = (JUDGES / f"{judge}.md").read_text(encoding="utf-8")
     return re.sub(r"\{\{(\w+)\}\}", lambda m: values[m[1]], template)
 
 
-def judge_faithfulness(question: str, answer: str, chunks: list[PolicyChunk]) -> Verdict:
-    """Ask the judge model which claims in the answer the retrieved chunks support."""
+def _ask_judge(schema: type[BaseModel], prompt: str):
     from agent.llm import get_chat_model
     from agent.settings import LLMSettings
 
-    # Fixed, so that changing the agent's model does not also change the judge.
     model = get_chat_model(LLMSettings("databricks", JUDGE_MODEL))
-    judge = model.with_structured_output(Verdict, method="json_schema")
-    return judge.with_retry(stop_after_attempt=3).invoke(judge_prompt(question, answer, chunks))
+    judge = model.with_structured_output(schema, method="json_schema")
+    return judge.with_retry(stop_after_attempt=3).invoke(prompt)
+
+
+def judge_faithfulness(question: str, answer: str, chunks: list[PolicyChunk]) -> Verdict:
+    """Ask the judge which claims in the answer the retrieved chunks support."""
+    sources = "\n\n".join(f'<extract id="{c.chunk_id}">\n{c.content}\n</extract>' for c in chunks)
+    prompt = fill_prompt("faithfulness", sources=sources, question=question, answer=answer)
+    return _ask_judge(Verdict, prompt)
+
+
+def judge_premise(question: str, answer: str, correction: str) -> PremiseVerdict:
+    """Ask the judge whether the answer corrects the false assumption in the question."""
+    prompt = fill_prompt(
+        "premise_correction", question=question, answer=answer, correction=correction
+    )
+    return _ask_judge(PremiseVerdict, prompt)
 
 
 def score_case(
-    case: dict, result: PolicyAnswer, chunks: list[PolicyChunk], judge=judge_faithfulness
+    case: dict,
+    result: PolicyAnswer,
+    chunks: list[PolicyChunk],
+    judge=judge_faithfulness,
+    premise_judge=judge_premise,
 ) -> tuple[dict[str, float | None], dict[str, str]]:
     """Return every metric for one question, and the reason for each score below 1."""
+    question = case["question"]
     expected = expected_sections(case)
     cited = {(c.doc, c.section) for c in result.citations}
-    retrieved = {(c.doc, c.section) for c in chunks}
     scores: dict[str, float | None] = dict.fromkeys(METRICS)
     reasons: dict[str, str] = {}
-
-    def names(sections: set[Section]) -> str:
-        return "; ".join(" / ".join(s) for s in sorted(sections))
 
     def record(metric: str, score: float, reason: str) -> None:
         scores[metric] = float(score)
@@ -82,14 +112,20 @@ def score_case(
 
     if expected:
         found = expected & cited
-        missed = names(expected - retrieved)
-        record("retrieval_hit_at_5", expected <= retrieved, f"not retrieved: {missed}")
+        missed = missed_sections(case, chunks)
+        record("retrieval_hit_at_5", not missed, f"not retrieved: {names(missed)}")
         record(
             "citation_recall", len(found) / len(expected), f"not cited: {names(expected - cited)}"
         )
         if cited:
             extra = names(cited - expected)
             record("citation_precision", len(found) / len(cited), f"cited, not expected: {extra}")
+        record(
+            "missing_info_flagged",
+            not missed or bool(result.missing_info),
+            "a needed section was not retrieved, and the agent "
+            + ("refused" if result.refused else "answered without missing_info"),
+        )
 
     record(
         "refusal_accuracy",
@@ -102,9 +138,15 @@ def score_case(
             not result.refused and bool(result.missing_info),
             "refused" if result.refused else "answered without listing missing_info",
         )
+    if case["type"] == "false_premise":
+        if result.refused:
+            record("premise_correction", 0, "refused")
+        else:
+            verdict = premise_judge(question, result.answer, case["correction"])
+            record("premise_correction", verdict.corrected, verdict.reason)
 
     if not result.refused:
-        claims = judge(case["question"], result.answer, chunks).claims
+        claims = judge(question, result.answer, chunks).claims
         if not claims:
             raise ValueError(f"{case['id']}: the judge found no claims in the answer")
         unsupported = [c for c in claims if not c.supported]
@@ -116,8 +158,8 @@ def score_case(
         if has_figures(result.answer):
             cited_ids = {c.chunk_id for c in result.citations}
             text = "\n\n".join(c.content for c in chunks if c.chunk_id in cited_ids)
-            missing = ungrounded_figures(result.answer, text)
-            record("grounded_numbers", not missing, f"not in cited chunks: {', '.join(missing)}")
+            wrong = ungrounded_figures(result.answer, text, question)
+            record("grounded_numbers", not wrong, f"not grounded: {', '.join(wrong)}")
     return scores, reasons
 
 

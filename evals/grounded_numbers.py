@@ -4,6 +4,10 @@ Three things are compared: numbers, currencies, and the unit that follows a numb
 count as numbers, so "two years" matches "2 years". "One" is skipped because it is usually not a
 figure. "Business days" and "days" are different units.
 
+A number also passes if the question gives it, or if one step of +, -, x, / or percentage on two
+numbers from the cited chunks or the question produces it. Currencies and units must be in the
+cited chunks: the question and arithmetic do not excuse them.
+
 Document codes and clause numbers, such as QM-CL-01 or section 4.1, are compared separately.
 Otherwise the heading "3. Renewal" would make an invented "3 days" look correct.
 """
@@ -12,6 +16,8 @@ from __future__ import annotations
 
 import re
 from decimal import Decimal
+from fractions import Fraction
+from itertools import permutations
 
 WORDS = [
     "two",
@@ -36,7 +42,7 @@ WORDS = [
 ]
 WORD_VALUES = {word: n for n, word in enumerate(WORDS, start=2)}
 WORD_VALUES |= {"thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70}
-WORD_VALUES |= {"eighty": 80, "ninety": 90, "hundred": 100}
+WORD_VALUES |= {"eighty": 80, "ninety": 90, "hundred": 100, "twice": 2, "double": 2}
 
 CURRENCIES = {
     "USD": r"\$|\busd\b|\bdollars?\b",
@@ -52,7 +58,7 @@ NUMBER = re.compile(rf"\d[\d,]*(?:\.\d+)?|\b(?:{'|'.join(WORD_VALUES)})\b")
 
 DOC_CODE = re.compile(r"\b(qm-[a-z]{2}-\d+)(?:,? (?:section |clause )?(\d+\.\d+))?")
 NAMED_CLAUSE = re.compile(r"(?:\b(?:section|clause|paragraph) |§ ?)(\d+(?:\.\d+)*)")
-CLAUSE_LABEL = re.compile(r"\*\*(\d+(?:\.\d+)+)\*\*|^(\d+(?:\.\d+)*)\.? ", re.MULTILINE)
+CLAUSE_LABEL = re.compile(r"\*\*(\d+(?:\.\d+)+)\*\*|(?:^|> )(\d+(?:\.\d+)*)\.? ", re.MULTILINE)
 
 
 def _clean(text: str) -> str:
@@ -99,10 +105,23 @@ def figures(text: str, *, is_source: bool) -> dict[str, set[str]]:
     }
 
 
-def ungrounded_figures(answer: str, cited_text: str) -> list[str]:
-    """List the figures in the answer that the cited text does not contain."""
+def derivable(numbers: set[str]) -> set[Fraction]:
+    """Every value that one step of arithmetic on two of the numbers can give."""
+    values = set()
+    for a, b in permutations([Fraction(n) for n in numbers], 2):
+        values |= {a + b, a - b, a * b, a * b / 100}
+        if b:
+            values.add(a / b)
+    return values
+
+
+def ungrounded_figures(answer: str, cited_text: str, question: str = "") -> list[str]:
+    """List the figures in the answer that the cited text and question do not account for."""
     claimed = figures(answer, is_source=False)
     source = figures(cited_text, is_source=True)
+    source["number"] |= figures(question, is_source=False)["number"]
+    computed = derivable(source["number"])
+    claimed["number"] = {n for n in claimed["number"] if Fraction(n) not in computed}
     return [
         f"{kind} {v}" for kind, values in claimed.items() for v in sorted(values - source[kind])
     ]

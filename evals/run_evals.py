@@ -3,7 +3,9 @@
 Only the rag suite is implemented. It reports scores and never passes or fails: the owner
 will add thresholds in evals/thresholds.yaml.
 
-Example: python evals/run_evals.py rag
+Examples:
+    python evals/run_evals.py rag
+    python evals/run_evals.py rag --retrieval-only --label query-rewrite
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ def log_trace_scores(row: dict) -> None:
     import mlflow
     from mlflow.entities import AssessmentSource
 
-    from scorers import JUDGE_MODEL
+    from scorers import JUDGE_MODEL, JUDGED_METRICS
 
     code = AssessmentSource(source_type="CODE", source_id="evals/scorers.py")
     judge = AssessmentSource(source_type="LLM_JUDGE", source_id=JUDGE_MODEL)
@@ -41,22 +43,59 @@ def log_trace_scores(row: dict) -> None:
                 trace_id=row["trace_id"],
                 name=metric,
                 value=value,
-                source=judge if metric == "faithfulness" else code,
+                source=judge if metric in JUDGED_METRICS else code,
                 rationale=row["reasons"].get(metric),
             )
+
+
+def use_experiment() -> None:
+    import mlflow
+
+    from agent.settings import rag_settings
+
+    mlflow.set_tracking_uri("databricks")
+    mlflow.set_experiment(rag_settings().mlflow_experiment)
+
+
+def run_retrieval(label: str) -> dict:
+    """Score only retrieval_hit_at_5, to see the effect of one search change."""
+    import mlflow
+
+    from agent.retrieval import retrieve
+    from scorers import missed_sections, names
+
+    use_experiment()
+    cases = [c for c in load_cases("rag") if c["expected"]]
+    rows = []
+    with mlflow.start_run(run_name=f"retrieval-{label}"):
+        for case in cases:
+            chunks = retrieve(case["question"])
+            missed = missed_sections(case, chunks)
+            rows.append(
+                {
+                    "id": case["id"],
+                    "hit": not missed,
+                    "missed": names(missed),
+                    "retrieved": [c.chunk_id for c in chunks],
+                }
+            )
+            print(json.dumps(rows[-1]), flush=True)
+        score = sum(r["hit"] for r in rows) / len(rows)
+        mlflow.log_metrics({"retrieval_hit_at_5": score, "retrieval_hit_at_5_n": len(rows)})
+        mlflow.log_dict({"cases": rows}, "retrieval.json")
+    return {"retrieval_hit_at_5": score, "n": len(rows)}
 
 
 def run_rag() -> dict:
     import mlflow
 
     from agent.agents import policy
+    from agent.retrieval import TOP_K
     from agent.settings import LLMSettings, rag_settings
-    from scorers import JUDGE_MODEL, JUDGE_PROMPT, score_case, summarise
+    from scorers import JUDGE_MODEL, JUDGES, score_case, summarise
 
+    use_experiment()
     cases = load_cases("rag")
-    settings = rag_settings()
-    mlflow.set_tracking_uri("databricks")
-    mlflow.set_experiment(settings.mlflow_experiment)
 
     rows = []
     with mlflow.start_run(run_name="policy-rag"):
@@ -64,14 +103,14 @@ def run_rag() -> dict:
             {
                 "model": LLMSettings.from_env().model,
                 "judge_model": JUDGE_MODEL,
-                "top_k": policy.TOP_K,
-                "query_type": settings.search_query_type,
+                "top_k": TOP_K,
+                "query_type": rag_settings().search_query_type,
                 "cases": len(cases),
                 **{f"{k.lower()}_cases": n for k, n in Counter(c["status"] for c in cases).items()},
             }
         )
         mlflow.log_text(policy.SYSTEM_PROMPT, "system_prompt.txt")
-        mlflow.log_artifact(str(JUDGE_PROMPT))
+        mlflow.log_artifacts(str(JUDGES), "judges")
         mlflow.log_artifact(str(GOLDEN / "rag.yaml"))
         for case in cases:
             result, chunks = policy.answer_with_context(case["question"])
@@ -84,7 +123,7 @@ def run_rag() -> dict:
                     "status": case["status"],
                     "question": case["question"],
                     "result": result.model_dump(),
-                    "retrieved": [{"chunk_id": c.chunk_id, "score": c.score} for c in chunks],
+                    "retrieved": [c.chunk_id for c in chunks],
                     "scores": scores,
                     "reasons": reasons,
                     "trace_id": trace_id,
@@ -106,11 +145,14 @@ def run_rag() -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite", choices=SUITES)
-    suite = parser.parse_args().suite
-    if suite != "rag":
+    parser.add_argument("--retrieval-only", action="store_true")
+    parser.add_argument("--label", default="check", help="Run name for --retrieval-only")
+    args = parser.parse_args()
+    if args.suite != "rag":
         # TODO(owner): choose cases and scorers for the sql and triage suites.
-        raise NotImplementedError(f"The {suite} suite is designed by the repository owner")
-    print(json.dumps(run_rag(), indent=2))
+        raise NotImplementedError(f"The {args.suite} suite is designed by the repository owner")
+    result = run_retrieval(args.label) if args.retrieval_only else run_rag()
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":

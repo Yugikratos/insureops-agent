@@ -5,8 +5,17 @@ import pytest
 from agent.agents.policy import Citation, PolicyAnswer, RetrievalSignal
 from chunking import chunk_folder
 from grounded_numbers import has_figures, ungrounded_figures
+from judge_agreement import compare, load_calibration, load_chunks
 from run_evals import load_cases
-from scorers import ClaimVerdict, Verdict, expected_sections, judge_prompt, score_case, summarise
+from scorers import (
+    ClaimVerdict,
+    PremiseVerdict,
+    Verdict,
+    expected_sections,
+    fill_prompt,
+    score_case,
+    summarise,
+)
 from tools.search_policies import PolicyChunk
 
 DOCS = Path(__file__).parents[1] / "docs" / "policies"
@@ -19,7 +28,13 @@ def chunk(name: str, content: str = "Text") -> PolicyChunk:
 
 def case(*expected: str, type: str = "single") -> dict:
     sections = [{"doc": "Doc", "section": s} for s in expected]
-    return {"id": "t", "type": type, "question": "Q?", "expected": sections}
+    return {
+        "id": "t",
+        "type": type,
+        "question": "Q?",
+        "expected": sections,
+        "correction": "C",
+    }
 
 
 def answer(*cited: str, text: str = "Yes.", missing: tuple = ()) -> PolicyAnswer:
@@ -28,7 +43,7 @@ def answer(*cited: str, text: str = "Yes.", missing: tuple = ()) -> PolicyAnswer
         citations=[Citation(doc="Doc", section=s, chunk_id=s) for s in cited],
         missing_info=list(missing),
         refused=not cited,
-        retrieval_signal=RetrievalSignal(top_score=1, supporting_chunks=len(cited)),
+        retrieval_signal=RetrievalSignal(supporting_chunks=len(cited)),
     )
 
 
@@ -52,6 +67,7 @@ def test_golden_set_is_valid():
         assert c["status"] in {"DRAFT", "OWNER"} and c["type"] in TYPES, c["id"]
         assert expected_sections(c) <= known, c["id"]
         assert bool(c["expected"]) == (c["type"] != "unanswerable"), c["id"]
+        assert bool(c.get("correction")) == (c["type"] == "false_premise"), c["id"]
         if c["type"] == "multi":
             assert len({e["doc"] for e in c["expected"]}) > 1, c["id"]
 
@@ -59,7 +75,7 @@ def test_golden_set_is_valid():
 def test_perfect_answer_scores_one_everywhere():
     scores, reasons = score_case(case("A", "B"), answer("A", "B"), CHUNKS, judge(True, True))
     assert reasons == {}
-    not_applicable = {"grounded_numbers", "partial_answer_accuracy"}
+    not_applicable = {"grounded_numbers", "partial_answer_accuracy", "premise_correction"}
     assert {k for k, v in scores.items() if v is None} == not_applicable
     assert {v for v in scores.values() if v is not None} == {1.0}
 
@@ -113,8 +129,39 @@ def test_grounded_numbers_reads_only_the_cited_chunks():
     assert "number 900" in reasons["grounded_numbers"]
 
 
+@pytest.mark.parametrize("corrected", [True, False])
+def test_premise_correction_applies_only_to_false_premise_questions(corrected):
+    def premise_judge(question, text, correction):
+        assert correction == "C"
+        return PremiseVerdict(corrected=corrected, reason="why")
+
+    args = (answer("A"), CHUNKS, judge(True), premise_judge)
+    scores, _ = score_case(case("A", type="false_premise"), *args)
+    assert scores["premise_correction"] == corrected
+    assert score_case(case("A"), *args)[0]["premise_correction"] is None
+
+
+def test_refusing_a_false_premise_question_is_not_a_correction():
+    scores, _ = score_case(case("A", type="false_premise"), answer(), CHUNKS, no_judge, no_judge)
+    assert scores["premise_correction"] == 0
+
+
+@pytest.mark.parametrize(
+    ("needed", "result", "expected"),
+    [
+        (("A",), answer("A"), 1),
+        (("A", "Z"), answer("A", missing=("z",)), 1),
+        (("A", "Z"), answer("A"), 0),
+        (("Z",), answer(), 0),
+    ],
+)
+def test_missing_info_must_be_flagged_when_a_needed_section_was_missed(needed, result, expected):
+    scores, _ = score_case(case(*needed), result, CHUNKS, judge(True))
+    assert scores["missing_info_flagged"] == expected
+
+
 SOURCE = (
-    "Claims Authority Limits (QM-CL-03)\n3. Payment\n\n**3.1** Approve up to 50,000 within "
+    "Claims Authority Limits (QM-CL-03) > 3. Payment\n\n**3.1** Approve up to 50,000 within "
     "15 business days. A waiting period of 72 hours applies, and 80% after two years."
 )
 
@@ -151,13 +198,58 @@ def test_ungrounded_figures_are_listed(text, missing):
     assert ungrounded_figures(text, SOURCE) == missing
 
 
+QUESTION = "The loss is 8,200 with a 500 deductible, reported after 45 weeks."
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["The loss is 8,200.", "Pay 8,200 - 500 = 7,700.", "Half of it: 4,100.", "80% is 6,560."],
+)
+def test_numbers_from_the_question_and_one_step_arithmetic_pass(text):
+    assert ungrounded_figures(text, SOURCE, QUESTION) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "missing"),
+    [
+        ("Pay 7,701.", ["number 7701"]),
+        ("Pay $7,700.", ["currency USD"]),
+        ("After 45 weeks.", ["unit week"]),
+    ],
+)
+def test_arithmetic_and_the_question_do_not_excuse_other_figures(text, missing):
+    assert ungrounded_figures(text, SOURCE, QUESTION + " It was $8,200.") == missing
+
+
+def test_calibration_set_is_complete():
+    items = load_calibration()
+    assert len(items) == 10 == len({i["id"] for i in items})
+    known = load_chunks()
+    for item in items:
+        assert item["question"] and item["answer"] and set(item["chunk_ids"]) <= set(known)
+        assert "human_label" in item
+
+
+def test_agreement_uses_only_labelled_answers():
+    items = load_calibration()[:3]
+    for item, label in zip(items, ("faithful", "unfaithful", None), strict=True):
+        item["human_label"] = label
+    results = compare(items, judge(True, False))
+    assert [r["judge_label"] for r in results] == ["unfaithful", "unfaithful"]
+
+    items[0]["human_label"] = "yes"
+    with pytest.raises(ValueError, match="human_label"):
+        compare(items, judge(True))
+
+
 def test_answer_without_figures():
     assert not has_figures("No, that is excluded.")
     assert has_figures("Within two days.")
 
 
 def test_judge_prompt_leaves_placeholder_like_text_in_the_question():
-    prompt = judge_prompt("Why {{answer}}?", "Because.", [chunk("A", "Source text")])
+    values = {"sources": "Source text", "question": "Why {{answer}}?", "answer": "Because."}
+    prompt = fill_prompt("faithfulness", **values)
     assert "Source text" in prompt and "Why {{answer}}?" in prompt and "Because." in prompt
     assert "{{sources}}" not in prompt
 
