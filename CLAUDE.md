@@ -28,8 +28,9 @@ The repository owner writes or reworks these three parts:
 
 1. Supervisor routing: `route` in `agent/supervisor.py`
 2. DataOps triage reasoning: `agent/agents/dataops.py`
-3. Evaluation design: cases, scorers and thresholds in `evals/`. The rag questions and metric
-   definitions are Claude Code drafts for the owner to review. Do not set thresholds.
+3. Evaluation design: cases, scorers and thresholds in `evals/`. The owner chose the
+   rag metrics. Questions marked DRAFT await the owner's review. Never write OWNER questions or
+   create `evals/thresholds.yaml`.
 
 Leave the `TODO(owner)` markers in place. Do not fill them in.
 

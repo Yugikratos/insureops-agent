@@ -108,6 +108,8 @@ The Policy agent answers from twelve policy documents, or refuses.
 4. The model answers using only those sections and lists the chunk IDs it relied on.
 5. Code checks each ID against what was retrieved and fills in the document and section names.
    An answer with no valid citation becomes a refusal.
+6. If the documents cover only part of a question, the agent answers that part and lists the rest
+   in `missing_info`.
 
 Each step is traced in MLflow with its chunk IDs. Index and endpoint names are set in
 [config/rag.yml](config/rag.yml).

@@ -35,7 +35,7 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - run: echo "Run evals/run_evals.py and fail below the agreed thresholds"
+      - run: echo "Run evals/run_evals.py and fail below evals/thresholds.yaml, once the owner has added it"
 
   bundle-deploy:
     name: Bundle deploy (placeholder)
