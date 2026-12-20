@@ -31,7 +31,7 @@ def ask(monkeypatch):
     def _ask(chunks=CHUNKS, **draft):
         fields = {"chunk_ids": ["qm-x/1"], "refused": False, "answer": "Yes.", "missing_info": []}
         model = FakeModel(DraftAnswer(**fields | draft))
-        monkeypatch.setattr(policy, "search_policies", lambda question, top_k: chunks)
+        monkeypatch.setattr(policy, "retrieve", lambda question: chunks)
         monkeypatch.setattr(policy, "get_chat_model", lambda settings: model)
         return policy.run({"request": "Is it covered?"}), model
 
@@ -45,7 +45,7 @@ def test_answer_has_citations_filled_from_the_retrieved_chunk(ask):
         "citations": [{"doc": "Doc 1", "section": "1. S", "chunk_id": "qm-x/1"}],
         "missing_info": [],
         "refused": False,
-        "retrieval_signal": {"top_score": 0.9, "supporting_chunks": 1},
+        "retrieval_signal": {"supporting_chunks": 1},
     }
     assert model.schema is DraftAnswer
     user_message = model.messages[1][1]
@@ -77,13 +77,13 @@ def test_refusal_discards_any_text_and_citations_from_the_model(ask):
     result, _ = ask(refused=True, answer="Probably 5%.", missing_info=["Maybe 5%"])
     assert result["refused"] and result["citations"] == [] and result["answer"] == policy.REFUSAL
     assert result["missing_info"] == []
-    assert result["retrieval_signal"] == {"top_score": 0.9, "supporting_chunks": 0}
+    assert result["retrieval_signal"] == {"supporting_chunks": 0}
 
 
 def test_model_is_not_called_when_nothing_is_retrieved(ask):
     result, model = ask(chunks=[])
     assert result["refused"]
-    assert result["retrieval_signal"] == {"top_score": None, "supporting_chunks": 0}
+    assert result["retrieval_signal"] == {"supporting_chunks": 0}
     assert model.messages is None
 
 
@@ -101,7 +101,7 @@ def test_schema_rejects_inconsistent_answers(fields):
             **{
                 "answer": "A",
                 "missing_info": [],
-                "retrieval_signal": {"top_score": 1, "supporting_chunks": 1},
+                "retrieval_signal": {"supporting_chunks": 1},
             }
             | fields
         )
