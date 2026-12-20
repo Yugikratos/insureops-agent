@@ -20,9 +20,10 @@ DEFAULT_MODELS = {
 }
 
 
-# Rewriting and reranking are simpler than answering, so a smaller model does them.
+# Rewriting and reranking are simpler than answering, so a smaller model does them. Free Edition
+# limits this one to a few calls a minute, so agent/retrieval.py falls back to the main model.
 SEARCH_MODELS = {
-    "databricks": "databricks-gpt-oss-120b",
+    "databricks": "databricks-gemma-3-12b",
     "claude": "claude-opus-5-5",
 }
 

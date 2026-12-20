@@ -59,16 +59,19 @@ class Ranking(BaseModel):
     chunk_ids: list[str] = Field(description="Most useful extracts first, at most five")
 
 
-def search_model():
-    return get_chat_model(LLMSettings.from_env(models=SEARCH_MODELS))
+def ask_model(schema: type[BaseModel], system: str, user: str):
+    """Ask the small search model. If it fails or is rate limited, ask the main model instead."""
+    small = get_chat_model(LLMSettings.from_env(models=SEARCH_MODELS), fail_fast=True)
+    main = get_chat_model(LLMSettings.from_env())
+    first, second = (m.with_structured_output(schema, method="json_schema") for m in (small, main))
+    return first.with_fallbacks([second]).invoke([("system", system), ("user", user)])
 
 
 def rewrite_query(question: str) -> str:
     """Put a question into policy terms. Falls back to the question if the model returns nothing."""
     with mlflow.start_span(name="rewrite_query", span_type=SpanType.CHAT_MODEL) as span:
         span.set_inputs({"system": REWRITE_PROMPT, "user": question})
-        model = search_model().with_structured_output(SearchQuery, method="json_schema")
-        rewritten = model.invoke([("system", REWRITE_PROMPT), ("user", question)]).query.strip()
+        rewritten = ask_model(SearchQuery, REWRITE_PROMPT, question).query.strip()
         query = rewritten or question
         span.set_attributes({"original_query": question, "rewritten_query": query})
         span.set_outputs({"query": query})
@@ -113,8 +116,7 @@ def rerank(question: str, chunks: list[PolicyChunk]) -> list[PolicyChunk]:
     prompt = f"<extracts>\n{extracts}\n</extracts>\n\nQuestion: {question}"
     with mlflow.start_span(name="rerank", span_type=SpanType.RERANKER) as span:
         span.set_inputs({"system": RERANK_PROMPT, "user": prompt})
-        model = search_model().with_structured_output(Ranking, method="json_schema")
-        ranking = model.invoke([("system", RERANK_PROMPT), ("user", prompt)]).chunk_ids
+        ranking = ask_model(Ranking, RERANK_PROMPT, prompt).chunk_ids
         by_id = {c.chunk_id: c for c in chunks}
         ranked = [by_id[i] for i in dict.fromkeys([*ranking, *by_id]) if i in by_id][:TOP_K]
         span.set_attributes(

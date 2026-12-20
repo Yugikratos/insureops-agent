@@ -1,4 +1,5 @@
 import pytest
+from langchain_core.runnables import RunnableLambda
 
 from agent import retrieval
 from agent.retrieval import Ranking, SearchQuery
@@ -16,13 +17,9 @@ class FakeModel:
     def __init__(self, replies):
         self.replies, self.asked = replies, {}
 
-    def with_structured_output(self, schema, method):
-        self.schema = schema
-        return self
-
-    def invoke(self, messages):
-        self.asked[self.schema] = messages[1][1]
-        return self.replies[self.schema]
+    def __call__(self, schema, system, user):
+        self.asked[schema] = user
+        return self.replies[schema]
 
 
 @pytest.fixture
@@ -46,7 +43,7 @@ def use_model(monkeypatch):
                 Ranking: Ranking(chunk_ids=replies.get("ranking", [])),
             }
         )
-        monkeypatch.setattr(retrieval, "search_model", lambda: model)
+        monkeypatch.setattr(retrieval, "ask_model", model)
         return model
 
     return _use
@@ -91,3 +88,24 @@ def test_short_result_lists_are_not_reranked(use_model):
     model = use_model()
     assert retrieval.rerank("q", CHUNKS[:4]) == CHUNKS[:4]
     assert Ranking not in model.asked
+
+
+@pytest.mark.parametrize(("small_works", "expected"), [(True, "small"), (False, "main")])
+def test_main_model_steps_in_when_the_small_one_fails(monkeypatch, small_works, expected):
+    class Model:
+        def __init__(self, name, works):
+            self.name, self.works = name, works
+
+        def with_structured_output(self, schema, method):
+            return RunnableLambda(self.reply)
+
+        def reply(self, messages):
+            if not self.works:
+                raise RuntimeError("429")
+            return SearchQuery(query=self.name)
+
+    def get_chat_model(settings, fail_fast=False):
+        return Model("small", small_works) if fail_fast else Model("main", True)
+
+    monkeypatch.setattr(retrieval, "get_chat_model", get_chat_model)
+    assert retrieval.ask_model(SearchQuery, "system", "user").query == expected
