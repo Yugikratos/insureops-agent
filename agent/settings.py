@@ -1,10 +1,16 @@
-"""Environment-driven settings for the agents."""
+"""Settings for the agents: the model provider from the environment, search names from config."""
 
 from __future__ import annotations
 
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+import yaml
+
+RAG_CONFIG = Path(__file__).parents[1] / "config" / "rag.yml"
 
 # Both were confirmed callable with tools, or listed as current, in Phase 1.
 # See docs/workspace-check.md for the other usable endpoints.
@@ -27,3 +33,19 @@ class LLMSettings:
             options = ", ".join(DEFAULT_MODELS)
             raise ValueError(f"LLM_PROVIDER must be one of: {options}. Got {provider!r}")
         return cls(provider, DEFAULT_MODELS[provider])
+
+
+@dataclass(frozen=True)
+class RagSettings:
+    policy_index: str
+    search_query_type: str
+    mlflow_experiment: str
+
+
+@lru_cache(maxsize=1)
+def rag_settings() -> RagSettings:
+    """Read the names from the same file the bundle uses, so they cannot drift apart."""
+    variables = yaml.safe_load(RAG_CONFIG.read_text(encoding="utf-8"))["variables"]
+    return RagSettings(
+        **{name: variables[name]["default"] for name in RagSettings.__dataclass_fields__}
+    )

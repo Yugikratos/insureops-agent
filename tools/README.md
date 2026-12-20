@@ -1,5 +1,13 @@
 # Agent tools
 
+## `search_policies`
+
+`search_policies.py` searches the policy documents and returns the best sections with their
+document title, section and chunk ID. It takes and returns typed values, so an MCP server can
+register it as it is. No server is deployed yet: the Policy agent calls it as a Python function.
+
+## SQL function stubs
+
 Each `.sql` file defines one Unity Catalog function. Databricks managed MCP exposes every
 function in a schema as a tool, so no separate MCP server is needed.
 
@@ -33,3 +41,9 @@ query gets past the parser.
 `system.access.table_lineage` lags behind the pipeline: a few minutes after the first run, new
 tables were missing from it while the lineage REST API already showed them. `trace_lineage` should
 not read an empty result as "no upstream tables".
+
+## Counting failures
+
+`silver.claims` is a materialized view, so its expectation counts in the event log can cover every
+claim so far, not only the new batch. `get_dq_failures` should compare an update with the previous
+one, or count `claims_quarantine` rows by `batch_date`, to find what is new.

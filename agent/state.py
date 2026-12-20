@@ -11,5 +11,7 @@ class AgentState(TypedDict, total=False):
     request: str
     next_agent: AgentName
     answer: str
-    citations: list[str]
+    citations: list[dict]
+    confidence: str
+    refused: bool
     proposed_fix_sql: str
