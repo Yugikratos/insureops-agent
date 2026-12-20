@@ -1,5 +1,77 @@
-- id: rag-template
-  template: true
-  question: "Is gradual water damage covered under a homeowners policy?"
-  expected_facts: []
-  expected_citations: []
+# DRAFT: every question below was proposed by Claude Code and awaits owner review.
+# Edit, replace or remove any of them, then change `status` to reviewed.
+#
+# `expected` lists the sections that hold the answer. Leave it empty for a question the
+# documents do not answer: the agent must refuse it.
+
+# Answerable from one section
+- id: rag-01
+  status: DRAFT
+  question: "How soon must a car theft be reported to the police for theft cover to apply?"
+  expected:
+    - {doc: Personal Auto Policy, section: 1. What is covered}
+- id: rag-02
+  status: DRAFT
+  question: "Does homeowners insurance pay for a slow leak that has been going on for a month?"
+  expected:
+    - {doc: Homeowners Policy, section: 3. Water damage}
+- id: rag-03
+  status: DRAFT
+  question: "How long is the waiting period before business interruption cover starts?"
+  expected:
+    - {doc: Commercial Property Policy, section: 3. Business interruption}
+- id: rag-04
+  status: DRAFT
+  question: "Do legal defence costs reduce the limit on a general liability policy?"
+  expected:
+    - {doc: General Liability Policy, section: 2. Deductible and defence costs}
+- id: rag-05
+  status: DRAFT
+  question: "What is the largest claim a senior adjuster can approve?"
+  expected:
+    - {doc: Claims Authority Limits, section: 1. Payment authority}
+- id: rag-06
+  status: DRAFT
+  question: "How far ahead of expiry do we send renewal terms?"
+  expected:
+    - {doc: Cancellation and Renewal Rules, section: 3. Renewal}
+
+# Needs two sections
+- id: rag-07
+  status: DRAFT
+  question: >-
+    A personal auto customer delivers food for pay at weekends. Are they covered as standard,
+    and which endorsement would change that?
+  expected:
+    - {doc: Personal Auto Policy, section: 3. What is not covered}
+    - {doc: Endorsements Guide, section: 2. Personal endorsements}
+- id: rag-08
+  status: DRAFT
+  question: >-
+    A personal auto loss was reported 45 days after it happened. What reporting deadline was
+    missed, and can we deny the claim for that alone?
+  expected:
+    - {doc: Personal Auto Policy, section: 4. Your duties after a loss}
+    - {doc: Claims Handling Guideline, section: 2. Late reporting}
+- id: rag-09
+  status: DRAFT
+  question: >-
+    For how many days does commercial property pay for business interruption, and how can a
+    customer extend that?
+  expected:
+    - {doc: Commercial Property Policy, section: 3. Business interruption}
+    - {doc: Endorsements Guide, section: 3. Commercial endorsements}
+
+# Not answered by the documents: must be refused
+- id: rag-10
+  status: DRAFT
+  question: "What interest do we charge when a customer pays the premium in monthly instalments?"
+  expected: []
+- id: rag-11
+  status: DRAFT
+  question: "How much does it cost to add pet insurance to a homeowners policy?"
+  expected: []
+- id: rag-12
+  status: DRAFT
+  question: "What are the opening hours of the claims hotline?"
+  expected: []
