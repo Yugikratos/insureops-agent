@@ -13,7 +13,7 @@ from pathlib import Path
 
 import yaml
 
-from scorers import JUDGE_MODEL, JUDGES, judge_faithfulness
+from scorers import JUDGE_MODEL, JUDGES, describe, judge_faithfulness
 from tools.search_policies import PolicyChunk
 
 LABELS = ("faithful", "unfaithful")
@@ -49,8 +49,8 @@ def compare(items: list[dict], judge=judge_faithfulness) -> list[dict]:
             continue
         if item["human_label"] not in LABELS:
             raise ValueError(f"{item['id']}: human_label must be one of {', '.join(LABELS)}")
-        verdict = judge(item["question"], item["answer"], [chunks[i] for i in item["chunk_ids"]])
-        unsupported = [f"{c.claim} ({c.reason})" for c in verdict.claims if not c.supported]
+        claims = judge(item["question"], item["answer"], [chunks[i] for i in item["chunk_ids"]])
+        unsupported = [describe(c) for c in claims if not c.supported]
         label = "unfaithful" if unsupported else "faithful"
         results.append({**item, "judge_label": label, "unsupported": unsupported})
     return results

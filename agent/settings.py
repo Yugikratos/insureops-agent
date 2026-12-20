@@ -20,19 +20,30 @@ DEFAULT_MODELS = {
 }
 
 
+# Rewriting and reranking are simpler than answering, so a smaller model does them.
+SEARCH_MODELS = {
+    "databricks": "databricks-gpt-oss-120b",
+    "claude": "claude-opus-5-5",
+}
+
+
 @dataclass(frozen=True)
 class LLMSettings:
     provider: str
     model: str
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] | None = None) -> LLMSettings:
+    def from_env(
+        cls,
+        env: Mapping[str, str] | None = None,
+        models: Mapping[str, str] = DEFAULT_MODELS,
+    ) -> LLMSettings:
         env = os.environ if env is None else env
         provider = (env.get("LLM_PROVIDER") or "databricks").strip().lower()
         if provider not in DEFAULT_MODELS:
             options = ", ".join(DEFAULT_MODELS)
             raise ValueError(f"LLM_PROVIDER must be one of: {options}. Got {provider!r}")
-        return cls(provider, DEFAULT_MODELS[provider])
+        return cls(provider, models[provider])
 
 
 @dataclass(frozen=True)

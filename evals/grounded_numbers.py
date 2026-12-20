@@ -4,12 +4,9 @@ Three things are compared: numbers, currencies, and the unit that follows a numb
 count as numbers, so "two years" matches "2 years". "One" is skipped because it is usually not a
 figure. "Business days" and "days" are different units.
 
-A number also passes if the question gives it, or if one step of +, -, x, / or percentage on two
-numbers from the cited chunks or the question produces it. Currencies and units must be in the
-cited chunks: the question and arithmetic do not excuse them.
-
-Document codes and clause numbers, such as QM-CL-01 or section 4.1, are compared separately.
-Otherwise the heading "3. Renewal" would make an invented "3 days" look correct.
+A number also passes if the question gives it, or if the answer shows how it was calculated, as in
+"50% of 350,000 is 175,000", and both operands are in the same cited chunk. Currencies and units
+must be in the cited chunks: the question and arithmetic do not excuse them.
 """
 
 from __future__ import annotations
@@ -17,7 +14,6 @@ from __future__ import annotations
 import re
 from decimal import Decimal
 from fractions import Fraction
-from itertools import permutations
 
 WORDS = [
     "two",
@@ -54,7 +50,17 @@ CURRENCIES = {
 UNIT = r"(?:business|working|calendar)[ -]days?|minutes?|hours?|days?|weeks?|months?|years?|percent"
 UNIT_AFTER = re.compile(rf"[ -]*({UNIT})\b")
 ANY_UNIT = re.compile(rf"\b({UNIT})\b")
-NUMBER = re.compile(rf"\d[\d,]*(?:\.\d+)?|\b(?:{'|'.join(WORD_VALUES)})\b")
+NUMBER_TEXT = rf"(?:\d[\d,]*(?:\.\d+)?|\b(?:{'|'.join(WORD_VALUES)})\b)"
+NUMBER = re.compile(NUMBER_TEXT)
+
+# A written calculation, with up to three words after the first number, such as
+# "5,000 loss minus the 1,000". The lookahead lets calculations overlap: "9 - 2 - 1".
+CALCULATION = re.compile(
+    rf"(?<![\d,.])(?=(?P<a>{NUMBER_TEXT})(?P<percent> percent)?(?: [a-z]+){{0,3}}? *"
+    r"(?P<op>[-+*/\u00d7\u00f7]|\b(?:x|plus|minus|less|times|of|multiplied by|divided by)\b) *"
+    rf"(?:the |an? )?(?P<b>{NUMBER_TEXT}))"
+)
+ADD, SUBTRACT, DIVIDE = {"+", "plus"}, {"-", "minus", "less"}, {"/", "\u00f7", "divided by"}
 
 DOC_CODE = re.compile(r"\b(qm-[a-z]{2}-\d+)(?:,? (?:section |clause )?(\d+\.\d+))?")
 NAMED_CLAUSE = re.compile(r"(?:\b(?:section|clause|paragraph) |§ ?)(\d+(?:\.\d+)*)")
@@ -105,23 +111,33 @@ def figures(text: str, *, is_source: bool) -> dict[str, set[str]]:
     }
 
 
-def derivable(numbers: set[str]) -> set[Fraction]:
-    """Every value that one step of arithmetic on two of the numbers can give."""
-    values = set()
-    for a, b in permutations([Fraction(n) for n in numbers], 2):
-        values |= {a + b, a - b, a * b, a * b / 100}
-        if b:
-            values.add(a / b)
-    return values
+def shown_results(answer: str, cited: list[str]) -> set[Fraction]:
+    """Results of the calculations written in the answer whose operands share a cited chunk."""
+    chunk_numbers = [figures(text, is_source=True)["number"] for text in cited]
+    results = set()
+    for match in CALCULATION.finditer(re.sub(r"[$€£₹¥]", "", _clean(answer))):
+        operands = {_number(match["a"]), _number(match["b"])}
+        if not any(operands <= numbers for numbers in chunk_numbers):
+            continue
+        a, b, op = Fraction(_number(match["a"])), Fraction(_number(match["b"])), match["op"]
+        if op in ADD:
+            results.add(a + b)
+        elif op in SUBTRACT:
+            results.add(a - b)
+        elif op not in DIVIDE:
+            results.add(a * b / 100 if match["percent"] else a * b)
+        elif b:
+            results.add(a / b)
+    return results
 
 
-def ungrounded_figures(answer: str, cited_text: str, question: str = "") -> list[str]:
-    """List the figures in the answer that the cited text and question do not account for."""
+def ungrounded_figures(answer: str, cited: list[str], question: str = "") -> list[str]:
+    """List the figures in the answer that the cited chunks and question do not account for."""
     claimed = figures(answer, is_source=False)
-    source = figures(cited_text, is_source=True)
+    source = figures("\n\n".join(cited), is_source=True)
     source["number"] |= figures(question, is_source=False)["number"]
-    computed = derivable(source["number"])
-    claimed["number"] = {n for n in claimed["number"] if Fraction(n) not in computed}
+    calculated = shown_results(answer, cited)
+    claimed["number"] = {n for n in claimed["number"] if Fraction(n) not in calculated}
     return [
         f"{kind} {v}" for kind, values in claimed.items() for v in sorted(values - source[kind])
     ]

@@ -46,30 +46,36 @@ def use_model(monkeypatch):
                 Ranking: Ranking(chunk_ids=replies.get("ranking", [])),
             }
         )
-        monkeypatch.setattr(retrieval, "get_chat_model", lambda: model)
+        monkeypatch.setattr(retrieval, "search_model", lambda: model)
         return model
 
     return _use
 
 
-def test_search_uses_the_rewritten_question(searches, use_model):
+def test_both_the_original_and_rewritten_question_are_searched(searches, use_model):
     model = use_model(query=" formal terms ")
     retrieval.retrieve("everyday words")
     assert model.asked[SearchQuery] == "everyday words"
-    assert searches[0][0] == "formal terms"
+    assert sorted(searches) == [("everyday words", 10), ("formal terms", 10)]
+
+
+def test_merge_prefers_chunks_found_by_both_searches():
+    c0, c1, c2, c3 = CHUNKS[:4]
+    merged = retrieval.merge([c0, c1, c2], [c3, c2])
+    assert [c.chunk_id for c in merged] == ["c2", "c0", "c3", "c1"]
+    assert len(retrieval.merge(CHUNKS[:6], CHUNKS[4:])) == 10
 
 
 def test_empty_rewrite_falls_back_to_the_question(searches, use_model):
     use_model(query="  ")
     retrieval.retrieve("everyday words")
-    assert searches[0][0] == "everyday words"
+    assert {query for query, _ in searches} == {"everyday words"}
 
 
 def test_rerank_keeps_the_best_five_of_ten(searches, use_model):
     model = use_model(ranking=["c9", "c3", "c7", "c1", "c8", "c0"])
     chunks = retrieval.retrieve("everyday words")
 
-    assert searches[0][1] == 10
     assert [c.chunk_id for c in chunks] == ["c9", "c3", "c7", "c1", "c8"]
     prompt = model.asked[Ranking]
     assert "Question: everyday words" in prompt and "formal terms" not in prompt

@@ -33,14 +33,18 @@ METRICS = (
 Section = tuple[str, str]
 
 
-class ClaimVerdict(BaseModel):
-    claim: str
-    reason: str
+class Claim(BaseModel):
+    claim: str = Field(description="One atomic claim from the answer")
+    reason: str = Field(description="Why the quote proves the claim, or which detail is missing")
+    quote: str = Field(description="Exact text from one extract, or empty if nothing proves it")
+
+
+class Claims(BaseModel):
+    claims: list[Claim] = Field(description="Every atomic claim in the answer")
+
+
+class CheckedClaim(Claim):
     supported: bool
-
-
-class Verdict(BaseModel):
-    claims: list[ClaimVerdict] = Field(description="Every factual claim in the answer")
 
 
 class PremiseVerdict(BaseModel):
@@ -52,6 +56,11 @@ def expected_sections(case: dict) -> set[Section]:
     return {(e["doc"], e["section"]) for e in case["expected"]}
 
 
+def acceptable_sections(case: dict) -> set[Section]:
+    """Sections that are fine to cite but not needed for the answer."""
+    return {(e["doc"], e["section"]) for e in case.get("acceptable_citations", [])}
+
+
 def missed_sections(case: dict, chunks: list[PolicyChunk]) -> set[Section]:
     """Sections the question needs that were not retrieved."""
     return expected_sections(case) - {(c.doc, c.section) for c in chunks}
@@ -59,6 +68,11 @@ def missed_sections(case: dict, chunks: list[PolicyChunk]) -> set[Section]:
 
 def names(sections: set[Section]) -> str:
     return "; ".join(" / ".join(s) for s in sorted(sections))
+
+
+def describe(claim: CheckedClaim) -> str:
+    problem = f"quote not found: {claim.quote!r}" if claim.quote.strip() else "no quote"
+    return f"{claim.claim} ({problem}. {claim.reason})"
 
 
 def fill_prompt(judge: str, **values: str) -> str:
@@ -76,11 +90,24 @@ def _ask_judge(schema: type[BaseModel], prompt: str):
     return judge.with_retry(stop_after_attempt=3).invoke(prompt)
 
 
-def judge_faithfulness(question: str, answer: str, chunks: list[PolicyChunk]) -> Verdict:
-    """Ask the judge which claims in the answer the retrieved chunks support."""
+def check_quotes(claims: list[Claim], chunks: list[PolicyChunk]) -> list[CheckedClaim]:
+    """Mark a claim as supported only if its quote is an exact part of a retrieved chunk."""
+    checked = []
+    for claim in claims:
+        quote = claim.quote.strip()
+        found = bool(quote) and any(quote in c.content for c in chunks)
+        checked.append(CheckedClaim(**claim.model_dump(), supported=found))
+    return checked
+
+
+def judge_faithfulness(question: str, answer: str, chunks: list[PolicyChunk]) -> list[CheckedClaim]:
+    """Ask the judge to split the answer into claims and quote support, then check the quotes."""
     sources = "\n\n".join(f'<extract id="{c.chunk_id}">\n{c.content}\n</extract>' for c in chunks)
     prompt = fill_prompt("faithfulness", sources=sources, question=question, answer=answer)
-    return _ask_judge(Verdict, prompt)
+    claims = _ask_judge(Claims, prompt).claims
+    if not claims:
+        raise ValueError(f"The judge found no claims in: {answer}")
+    return check_quotes(claims, chunks)
 
 
 def judge_premise(question: str, answer: str, correction: str) -> PremiseVerdict:
@@ -118,8 +145,12 @@ def score_case(
             "citation_recall", len(found) / len(expected), f"not cited: {names(expected - cited)}"
         )
         if cited:
-            extra = names(cited - expected)
-            record("citation_precision", len(found) / len(cited), f"cited, not expected: {extra}")
+            extra = cited - expected - acceptable_sections(case)
+            record(
+                "citation_precision",
+                1 - len(extra) / len(cited),
+                f"cited, not expected or acceptable: {names(extra)}",
+            )
         record(
             "missing_info_flagged",
             not missed or bool(result.missing_info),
@@ -146,19 +177,17 @@ def score_case(
             record("premise_correction", verdict.corrected, verdict.reason)
 
     if not result.refused:
-        claims = judge(question, result.answer, chunks).claims
-        if not claims:
-            raise ValueError(f"{case['id']}: the judge found no claims in the answer")
+        claims = judge(question, result.answer, chunks)
         unsupported = [c for c in claims if not c.supported]
         record(
             "faithfulness",
             1 - len(unsupported) / len(claims),
-            " | ".join(f"{c.claim} ({c.reason})" for c in unsupported),
+            " | ".join(describe(c) for c in unsupported),
         )
         if has_figures(result.answer):
             cited_ids = {c.chunk_id for c in result.citations}
-            text = "\n\n".join(c.content for c in chunks if c.chunk_id in cited_ids)
-            wrong = ungrounded_figures(result.answer, text, question)
+            texts = [c.content for c in chunks if c.chunk_id in cited_ids]
+            wrong = ungrounded_figures(result.answer, texts, question)
             record("grounded_numbers", not wrong, f"not grounded: {', '.join(wrong)}")
     return scores, reasons
 

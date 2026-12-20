@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+from functools import cache
+
 from agent.settings import LLMSettings
 
 
-def get_chat_model(settings: LLMSettings | None = None):
-    """Return a LangChain chat model for the configured provider.
+@cache
+def get_chat_model(settings: LLMSettings):
+    """Return a LangChain chat model, reusing the client for the same settings.
+
+    Building a Databricks client logs in again, which adds about four seconds to a call.
 
     Claude Opus 5.5 rejects sampling parameters such as ``temperature`` and forced
     ``tool_choice``, so neither is set here. Use ``tool_choice="auto"`` when binding
     tools, and JSON-schema output rather than function calling for structured replies.
     """
-    settings = settings or LLMSettings.from_env()
     if settings.provider == "databricks":
         from databricks_langchain import ChatDatabricks
 

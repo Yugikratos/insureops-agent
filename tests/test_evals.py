@@ -8,9 +8,11 @@ from grounded_numbers import has_figures, ungrounded_figures
 from judge_agreement import compare, load_calibration, load_chunks
 from run_evals import load_cases, with_retry
 from scorers import (
-    ClaimVerdict,
+    CheckedClaim,
+    Claim,
     PremiseVerdict,
-    Verdict,
+    acceptable_sections,
+    check_quotes,
     expected_sections,
     fill_prompt,
     score_case,
@@ -48,8 +50,11 @@ def answer(*cited: str, text: str = "Yes.", missing: tuple = ()) -> PolicyAnswer
 
 
 def judge(*supported: bool):
-    claims = [ClaimVerdict(claim=f"c{n}", reason="r", supported=s) for n, s in enumerate(supported)]
-    return lambda question, text, chunks: Verdict(claims=claims)
+    claims = [
+        CheckedClaim(claim=f"c{n}", reason="r", quote="q" if s else "", supported=s)
+        for n, s in enumerate(supported)
+    ]
+    return lambda question, text, chunks: claims
 
 
 def no_judge(*args):
@@ -65,7 +70,8 @@ def test_golden_set_is_valid():
     assert len({c["id"] for c in cases}) == len(cases)
     for c in cases:
         assert c["status"] in {"DRAFT", "OWNER"} and c["type"] in TYPES, c["id"]
-        assert expected_sections(c) <= known, c["id"]
+        assert expected_sections(c) | acceptable_sections(c) <= known, c["id"]
+        assert not expected_sections(c) & acceptable_sections(c), c["id"]
         assert bool(c["expected"]) == (c["type"] != "unanswerable"), c["id"]
         assert bool(c.get("correction")) == (c["type"] == "false_premise"), c["id"]
         if c["type"] == "multi":
@@ -87,6 +93,34 @@ def test_citation_precision_and_recall_are_separate():
 
     extra, _ = score_case(case("A"), answer("A", "B"), CHUNKS, judge(True))
     assert (extra["citation_precision"], extra["citation_recall"]) == (0.5, 1.0)
+
+
+def test_acceptable_citations_count_as_correct_for_precision_only():
+    allowed = case("A") | {"acceptable_citations": [{"doc": "Doc", "section": "B"}]}
+    scores, _ = score_case(allowed, answer("A", "B"), CHUNKS, judge(True))
+    assert (scores["citation_precision"], scores["citation_recall"]) == (1.0, 1.0)
+
+    scores, reasons = score_case(allowed, answer("B", "C"), CHUNKS, judge(True))
+    assert (scores["citation_precision"], scores["citation_recall"]) == (0.5, 0.0)
+    assert "Doc / B" not in reasons["citation_precision"]
+
+
+@pytest.mark.parametrize(
+    ("quote", "supported"),
+    [
+        ("Pay up to 500.", True),
+        ("  up to 500 ", True),
+        ("Pay up to $500.", False),
+        ("pay up to 500.", False),
+        ("Pay ... 500.", False),
+        ("", False),
+        ("  ", False),
+    ],
+)
+def test_a_claim_needs_an_exact_quote_from_one_chunk(quote, supported):
+    chunks = [chunk("A", "Nothing here."), chunk("B", "Pay up to 500. Wait 3 days.")]
+    (checked,) = check_quotes([Claim(claim="c", reason="r", quote=quote)], chunks)
+    assert checked.supported == supported
 
 
 def test_retrieval_needs_every_expected_section():
@@ -179,7 +213,7 @@ SOURCE = (
     ],
 )
 def test_grounded_figures_pass(text):
-    assert ungrounded_figures(text, SOURCE) == []
+    assert ungrounded_figures(text, [SOURCE]) == []
 
 
 @pytest.mark.parametrize(
@@ -195,30 +229,40 @@ def test_grounded_figures_pass(text):
     ],
 )
 def test_ungrounded_figures_are_listed(text, missing):
-    assert ungrounded_figures(text, SOURCE) == missing
+    assert ungrounded_figures(text, [SOURCE]) == missing
 
 
-QUESTION = "The loss is 8,200 with a 500 deductible, reported after 45 weeks."
+CITED = ["The limit is 350,000. Contents are covered up to 50% of it, less 1,000.", "Pay 10,000."]
 
 
 @pytest.mark.parametrize(
     "text",
-    ["The loss is 8,200.", "Pay 8,200 - 500 = 7,700.", "Half of it: 4,100.", "80% is 6,560."],
+    [
+        "Contents: 50% of 350,000 is 175,000.",
+        "350,000 limit minus the 1,000 is 349,000.",
+        "350,000 \u2212 1,000 = 349,000.",
+        "350,000 / 50 = 7,000.",
+        "The limit is 350,000 - 1,000 - 50.",
+        "You said 8,200.",
+    ],
 )
-def test_numbers_from_the_question_and_one_step_arithmetic_pass(text):
-    assert ungrounded_figures(text, SOURCE, QUESTION) == []
+def test_question_numbers_and_shown_arithmetic_from_one_chunk_pass(text):
+    assert ungrounded_figures(text, CITED, "The loss is 8,200.") == []
 
 
 @pytest.mark.parametrize(
     ("text", "missing"),
     [
-        ("Pay 7,701.", ["number 7701"]),
-        ("Pay $7,700.", ["currency USD"]),
-        ("After 45 weeks.", ["unit week"]),
+        ("The most for contents is 175,000.", ["number 175000"]),
+        ("50% of the 350,000 limit is 175,001.", ["number 175001"]),
+        ("350,000 + 10,000 = 360,000.", ["number 360000"]),
+        ("8,200 - 1,000 = 7,200.", ["number 7200"]),
+        ("50% of $350,000 is $175,000.", ["currency USD"]),
+        ("Within 50 weeks.", ["unit week"]),
     ],
 )
-def test_arithmetic_and_the_question_do_not_excuse_other_figures(text, missing):
-    assert ungrounded_figures(text, SOURCE, QUESTION + " It was $8,200.") == missing
+def test_other_arithmetic_is_not_accepted(text, missing):
+    assert ungrounded_figures(text, CITED, "It was $8,200, 45 weeks ago.") == missing
 
 
 def test_calibration_set_is_complete():

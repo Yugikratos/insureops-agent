@@ -1,12 +1,20 @@
-"""Find the policy sections for a question: rewrite it, search, then rerank the results."""
+"""Find the policy sections for a question.
+
+The question is searched as asked and, in parallel, rewritten into policy terms and searched
+again. The merged results are then reranked.
+"""
 
 from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 
 import mlflow
 from mlflow.entities import SpanType
 from pydantic import BaseModel, Field
 
 from agent.llm import get_chat_model
+from agent.settings import SEARCH_MODELS, LLMSettings
 from tools.search_policies import PolicyChunk, search_policies
 
 CANDIDATES = 10
@@ -51,16 +59,44 @@ class Ranking(BaseModel):
     chunk_ids: list[str] = Field(description="Most useful extracts first, at most five")
 
 
+def search_model():
+    return get_chat_model(LLMSettings.from_env(models=SEARCH_MODELS))
+
+
 def rewrite_query(question: str) -> str:
     """Put a question into policy terms. Falls back to the question if the model returns nothing."""
     with mlflow.start_span(name="rewrite_query", span_type=SpanType.CHAT_MODEL) as span:
         span.set_inputs({"system": REWRITE_PROMPT, "user": question})
-        model = get_chat_model().with_structured_output(SearchQuery, method="json_schema")
+        model = search_model().with_structured_output(SearchQuery, method="json_schema")
         rewritten = model.invoke([("system", REWRITE_PROMPT), ("user", question)]).query.strip()
         query = rewritten or question
         span.set_attributes({"original_query": question, "rewritten_query": query})
         span.set_outputs({"query": query})
     return query
+
+
+def merge(*results: list[PolicyChunk]) -> list[PolicyChunk]:
+    """Combine result lists by reciprocal rank fusion and keep the best CANDIDATES.
+
+    Only ranks are used, because scores from different queries cannot be compared.
+    """
+    chunks: dict[str, PolicyChunk] = {}
+    points: dict[str, float] = {}
+    for result in results:
+        for rank, chunk in enumerate(result, start=1):
+            chunks.setdefault(chunk.chunk_id, chunk)
+            points[chunk.chunk_id] = points.get(chunk.chunk_id, 0) + 1 / (60 + rank)
+    best = sorted(chunks, key=lambda i: points[i], reverse=True)
+    return [chunks[i] for i in best[:CANDIDATES]]
+
+
+def search(question: str) -> list[PolicyChunk]:
+    """Search for the original question while it is being rewritten, then merge both results."""
+    with ThreadPoolExecutor(1) as pool:
+        # Copying the context keeps the search span inside this question's trace.
+        original = pool.submit(copy_context().run, search_policies, question, CANDIDATES)
+        rewritten = search_policies(rewrite_query(question), CANDIDATES)
+        return merge(rewritten, original.result())
 
 
 def rerank(question: str, chunks: list[PolicyChunk]) -> list[PolicyChunk]:
@@ -77,7 +113,7 @@ def rerank(question: str, chunks: list[PolicyChunk]) -> list[PolicyChunk]:
     prompt = f"<extracts>\n{extracts}\n</extracts>\n\nQuestion: {question}"
     with mlflow.start_span(name="rerank", span_type=SpanType.RERANKER) as span:
         span.set_inputs({"system": RERANK_PROMPT, "user": prompt})
-        model = get_chat_model().with_structured_output(Ranking, method="json_schema")
+        model = search_model().with_structured_output(Ranking, method="json_schema")
         ranking = model.invoke([("system", RERANK_PROMPT), ("user", prompt)]).chunk_ids
         by_id = {c.chunk_id: c for c in chunks}
         ranked = [by_id[i] for i in dict.fromkeys([*ranking, *by_id]) if i in by_id][:TOP_K]
@@ -94,4 +130,4 @@ def rerank(question: str, chunks: list[PolicyChunk]) -> list[PolicyChunk]:
 
 def retrieve(question: str) -> list[PolicyChunk]:
     """Return the best sections for a question, best first."""
-    return rerank(question, search_policies(rewrite_query(question), CANDIDATES))
+    return rerank(question, search(question))

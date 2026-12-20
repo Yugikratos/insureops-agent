@@ -4,6 +4,7 @@
 #           for the owner's review).
 # type:     single, multi, numeric, false_premise, partial or unanswerable.
 # expected: the sections that hold the answer. Empty means that the agent must refuse.
+# acceptable_citations: sections that are fine to cite but not needed. Optional.
 # too_easy: why a question says little about quality. Remove the line if you disagree.
 # missing / correction: what a good answer must say. For reviewers; no scorer reads them.
 
@@ -224,6 +225,8 @@
   question: "Car customers get 90 days to report an accident, so this one at day 50 is on time, isn't it?"
   expected:
     - {doc: Personal Auto Policy, section: 4. Your duties after a loss}
+  acceptable_citations:
+    - {doc: Claims Handling Guideline, section: 2. Late reporting}
   correction: "The limit is 30 days, so day 50 is late."
 - id: rag-32
   status: DRAFT
@@ -231,6 +234,8 @@
   question: "The Water Backup add-on has no deductible, so on a 5,000 drain backup we pay the full 5,000, yes?"
   expected:
     - {doc: Endorsements Guide, section: 2. Personal endorsements}
+  acceptable_citations:
+    - {doc: Claim Payment and Leakage Standard, section: 1. Calculating the payment}
   correction: "Water Backup has a 1,000 deductible, so the payment is 4,000."
 
 # --- DRAFT: Only partly answered by the documents ---

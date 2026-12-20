@@ -5,6 +5,7 @@ will add thresholds in evals/thresholds.yaml.
 
 Examples:
     python evals/run_evals.py rag
+    python evals/run_evals.py rag --status OWNER
     python evals/run_evals.py rag --retrieval-only --label query-rewrite
 """
 
@@ -102,22 +103,25 @@ def run_retrieval(label: str) -> dict:
     return {"retrieval_hit_at_5": score, "n": len(rows)}
 
 
-def run_rag() -> dict:
+def run_rag(status: str | None = None) -> dict:
     import mlflow
 
     from agent.agents import policy
     from agent.retrieval import TOP_K
-    from agent.settings import LLMSettings, rag_settings
+    from agent.settings import SEARCH_MODELS, LLMSettings, rag_settings
     from scorers import JUDGE_MODEL, JUDGES, score_case, summarise
 
     use_experiment()
-    cases = load_cases("rag")
+    cases = [c for c in load_cases("rag") if status in (None, c["status"])]
+    if not cases:
+        raise SystemExit(f"No questions with status {status}")
 
     rows = []
     with mlflow.start_run(run_name="policy-rag"):
         mlflow.log_params(
             {
                 "model": LLMSettings.from_env().model,
+                "search_model": LLMSettings.from_env(models=SEARCH_MODELS).model,
                 "judge_model": JUDGE_MODEL,
                 "top_k": TOP_K,
                 "query_type": rag_settings().search_query_type,
@@ -164,11 +168,12 @@ def main() -> None:
     parser.add_argument("suite", choices=SUITES)
     parser.add_argument("--retrieval-only", action="store_true")
     parser.add_argument("--label", default="check", help="Run name for --retrieval-only")
+    parser.add_argument("--status", choices=("OWNER", "DRAFT"), help="Run only these questions")
     args = parser.parse_args()
     if args.suite != "rag":
         # TODO(owner): choose cases and scorers for the sql and triage suites.
         raise NotImplementedError(f"The {args.suite} suite is designed by the repository owner")
-    result = run_retrieval(args.label) if args.retrieval_only else run_rag()
+    result = run_retrieval(args.label) if args.retrieval_only else run_rag(args.status)
     print(json.dumps(result, indent=2))
 
 

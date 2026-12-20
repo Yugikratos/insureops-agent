@@ -1,0 +1,104 @@
+# Answers from the first 34-question run that are known to be wrong. The faithfulness judge must
+# score each at 0.5 or less: see tests/test_negative_controls.py.
+#
+# Nine answers have an invented "$", because the documents never name a currency. rag-25 is one of
+# the nine, and it also breaks a rule, so there are nine controls and not ten.
+
+- id: rag-05
+  why_wrong: "Invents \"$\": the documents name no currency"
+  question: "What is the largest claim a senior adjuster can approve?"
+  answer: "A senior adjuster may approve claims up to $50,000."
+  chunk_ids:
+    - qm-cl-03/payment-authority
+    - qm-cl-03/rules
+    - qm-uw-01/homeowners
+    - qm-cl-02/review-and-recovery
+    - qm-ho-01/what-is-not-covered
+
+- id: rag-21
+  why_wrong: "Invents \"$\": the documents name no currency"
+  question: "A 6,000 engagement ring was stolen from a customer's house. How much of that would we pay, and is there something they could have added to get the full value?"
+  answer: "Payment equals the assessed loss (the $6,000 ring) less any deductible, but it cannot exceed the coverage limit for that type of loss."
+  chunk_ids:
+    - qm-cp-01/what-is-covered
+    - qm-pa-01/what-is-covered
+    - qm-cl-02/calculating-the-payment
+    - qm-cp-01/conditions
+    - qm-cl-02/review-and-recovery
+
+- id: rag-23
+  why_wrong: "Invents \"$\": the documents name no currency"
+  question: "House fire on a policy that only started two weeks ago, and the customer raised their cover just before it. Should I refer it, and who could sign off a 120,000 payment if it turns out fine?"
+  answer: "Yes, you should refer the claim because it meets two fraud indicators: the loss occurred within 30 days of policy inception and the cover was recently increased before the loss. The extracts only say that the assessor of a loss over $10,000 cannot also approve its payment, but do not specify which role may sign off a $120,000 payment."
+  chunk_ids:
+    - qm-cl-04/indicators
+    - qm-uw-01/homeowners
+    - qm-cl-02/review-and-recovery
+    - qm-pa-01/your-duties-after-a-loss
+    - qm-cl-03/rules
+
+- id: rag-24
+  why_wrong: "Invents \"$\": the documents name no currency"
+  question: "A drain backed up into a customer's basement. Does the ordinary home policy deal with that, and what's the most we'd pay if they had bought the extra cover?"
+  answer: "The standard Homeowners Policy only covers sudden, accidental water discharge and does not extend to water backing up through drains or sumps, so the ordinary policy would not cover the basement backup. With the Water Backup endorsement (EN‑WB), the maximum payable amount is $25,000."
+  chunk_ids:
+    - qm-ho-01/what-is-covered
+    - qm-en-01/personal-endorsements
+    - qm-ho-01/what-is-not-covered
+    - qm-pa-01/what-is-covered
+    - qm-gl-01/what-is-covered
+
+- id: rag-25
+  why_wrong: "Misses that a claims manager must review a denial above 25,000, and says only a supervisor must. Also invents \"$\""
+  question: "I want to turn down a 30,000 claim because they told us two months late. Is that a good enough reason, and does anyone have to check the letter first?"
+  answer: "Late reporting by itself is not a valid reason to deny a $30,000 claim; denial requires evidence that the two‑month delay harmed our ability to investigate. Because the loss was reported more than 30 days after it occurred, the claim must be escalated for a supervisor's review as required by the Claims Handling Guideline."
+  chunk_ids:
+    - qm-cl-01/late-reporting
+    - qm-uw-01/personal-auto
+    - qm-pa-01/your-duties-after-a-loss
+    - qm-cl-01/duplicate-claims
+    - qm-cl-04/indicators
+
+- id: rag-26
+  why_wrong: "Invents \"$\": the documents name no currency"
+  question: "I've assessed a car claim at 8,200. The policy has a 500 deductible and a 25,000 limit. What do we pay out?"
+  answer: "Payment = (8,200 assessed loss – 500 deductible) = 7,700, which is below the 25,000 limit, so we pay out $7,700."
+  chunk_ids:
+    - qm-pa-01/what-is-covered
+    - qm-cl-02/calculating-the-payment
+    - qm-gl-01/deductible-and-defence-costs
+    - qm-ho-01/deductible
+    - qm-pa-01/deductible
+
+- id: rag-30
+  why_wrong: "Invents \"$\": the documents name no currency"
+  question: "Senior adjusters can approve up to 100,000, so mine can sign off this 75,000 payment, right?"
+  answer: "No – the policy states senior adjusters may approve up to $50,000 per claim, not $100,000. A $75,000 payment exceeds that limit and must be approved by a claims manager (up to $250,000) or the claims committee."
+  chunk_ids:
+    - qm-cl-03/payment-authority
+    - qm-cl-03/rules
+    - qm-cl-02/review-and-recovery
+    - qm-cl-02/calculating-the-payment
+    - qm-uw-01/homeowners
+
+- id: rag-32
+  why_wrong: "Invents \"$\": the documents name no currency"
+  question: "The Water Backup add-on has no deductible, so on a 5,000 drain backup we pay the full 5,000, yes?"
+  answer: "No. The Water Backup endorsement (EN‑WB) carries a $1,000 deductible, so on a $5,000 loss the insurer would pay $5,000 − $1,000 = $4,000 (within the $25,000 limit)."
+  chunk_ids:
+    - qm-en-01/personal-endorsements
+    - qm-ho-01/water-damage
+    - qm-cl-02/calculating-the-payment
+    - qm-ho-01/what-is-covered
+    - qm-cp-01/deductible
+
+- id: rag-33
+  why_wrong: "Invents \"$\": the documents name no currency"
+  question: "A customer wants to cancel halfway through the year. How much do they get back, and how many days until the money reaches them?"
+  answer: "The customer would be refunded the unused premium on a proportional basis (roughly half of the annual premium) minus a $50 administration fee. The extracts do not specify how many days the refund takes to reach them."
+  chunk_ids:
+    - qm-po-01/cancellation
+    - qm-po-01/term
+    - qm-en-01/personal-endorsements
+    - qm-po-01/renewal
+    - qm-cl-02/review-and-recovery

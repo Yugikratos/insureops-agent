@@ -15,6 +15,7 @@ dev = [
     "faker>=30",
     "langgraph>=1",
     "mcp>=1.10,<2",  # databricks-mcp still depends on 1.x
+    "pre-commit>=4",
     "pytest>=8",
     "ruff>=0.9",
     "streamlit>=1.40,<2",
@@ -37,6 +38,8 @@ packages = ["agent", "agent.agents", "tools"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not slow'"
+markers = ["slow: calls a model on Databricks. Run with: pytest -m slow"]
 pythonpath = [".", "data", "pipeline", "rag", "evals"]
 
 [tool.ruff]
