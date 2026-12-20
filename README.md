@@ -2,7 +2,8 @@
 
 A multi-agent assistant for an insurance data platform, built on Databricks Free Edition.
 
-**Status:** Phase 1 is done: the data layer runs, and the agents, tools, app and evals are stubs.
+**Status:** The data layer (phase 1) and the Policy agent (phase 2) work. The Analyst and DataOps
+agents, supervisor routing and the app are still stubs.
 All data is synthetic and belongs to Quillmark Mutual, an invented insurer.
 
 ## The problem
@@ -96,6 +97,21 @@ Because the injected counts are known, they can be compared with what the pipeli
 
 A missing primary key stops the update.
 
+## Policy agent
+
+The Policy agent answers from twelve policy documents, or refuses.
+
+1. A job splits each document into one chunk per section and loads a Delta table. Only changed
+   sections are updated, so only those are embedded again.
+2. AI Search keeps an index in sync with that table, using Databricks-managed embeddings.
+3. `search_policies` returns the five best sections by hybrid (vector and keyword) search.
+4. The model answers using only those sections and lists the chunk IDs it relied on.
+5. Code checks each ID against what was retrieved and fills in the document and section names.
+   An answer with no valid citation becomes a refusal.
+
+Each step is traced in MLflow with its chunk IDs. Index and endpoint names are set in
+[config/rag.yml](config/rag.yml).
+
 ## Run it
 
 You need Python 3.11 or later, the Databricks CLI and a Databricks workspace with Unity Catalog.
@@ -108,7 +124,15 @@ pytest
 databricks auth login --host <workspace-url> --profile insureops
 $env:DATABRICKS_CONFIG_PROFILE = "insureops"
 databricks bundle deploy
-databricks bundle run daily_batch
+databricks bundle run daily_batch    # adds the next day's batch; use --params days=14 to add more
+databricks bundle run policy_index   # chunks the policy documents and syncs the index
+```
+
+To run the Policy agent evaluation:
+
+```powershell
+pip install -e ".[agent,evals]"
+python evals/run_evals.py rag
 ```
 
 To write sample files locally instead:
@@ -124,8 +148,10 @@ python data/generate.py --out data/out --book-start 2026-12-01 --days 14
 | [data/](data/) | Synthetic data generator |
 | [pipeline/](pipeline/) | Bronze, silver and gold tables, and the quality rules |
 | [resources/](resources/) | Bundle resources: schemas, volume, pipeline, job, app |
-| [agent/](agent/) | Supervisor and agent stubs, model provider switch |
-| [tools/](tools/) | Unity Catalog function stubs |
+| [rag/](rag/) | Policy document chunking and index sync |
+| [config/](config/) | Search, index and experiment names |
+| [agent/](agent/) | Policy agent, stubs for the other agents, model provider switch |
+| [tools/](tools/) | Policy search tool and Unity Catalog function stubs |
 | [app/](app/) | Streamlit app skeleton |
-| [evals/](evals/) | Golden set templates and runner stub |
+| [evals/](evals/) | Golden sets, metrics and the MLflow runner |
 | [docs/](docs/) | Policy documents, workspace check, exam map |
