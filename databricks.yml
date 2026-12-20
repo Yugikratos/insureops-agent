@@ -1,0 +1,36 @@
+# The workspace host is left out on purpose. Select a workspace with
+# DATABRICKS_CONFIG_PROFILE or --profile.
+bundle:
+  name: insureops-agent
+
+include:
+  - resources/*.yml
+
+variables:
+  catalog:
+    description: Unity Catalog catalog that holds every schema
+    default: workspace
+  schema_prefix:
+    description: Prefix for the bronze, silver, gold and ops schemas
+    default: insureops
+  book_start:
+    description: First day of the synthetic book of business
+    default: "2026-12-01"
+
+sync:
+  exclude:
+    - tests/**
+    - docs/**
+
+targets:
+  dev:
+    default: true
+    # `mode: development` is not used because it puts the developer's username in
+    # every schema name. These presets keep the parts of it that matter here.
+    # The prefix also applies to schemas, giving dev_insureops_bronze and so on.
+    presets:
+      name_prefix: "[dev] "
+      pipelines_development: true
+      trigger_pause_status: PAUSED
+      tags:
+        environment: dev

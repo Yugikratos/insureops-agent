@@ -1,0 +1,21 @@
+resources:
+  pipelines:
+    insurance:
+      name: insureops-insurance
+      serverless: true
+      catalog: ${var.catalog}
+      schema: ${resources.schemas.silver.name}
+      root_path: ../pipeline
+      libraries:
+        - glob:
+            include: ../pipeline/transformations/**
+      configuration:
+        insureops.bronze_schema: ${var.catalog}.${resources.schemas.bronze.name}
+        insureops.silver_schema: ${var.catalog}.${resources.schemas.silver.name}
+        insureops.gold_schema: ${var.catalog}.${resources.schemas.gold.name}
+        insureops.landing_path: /Volumes/${var.catalog}/${resources.schemas.bronze.name}/${resources.volumes.landing.name}
+      # Published as a table so the DataOps agent can query expectation results.
+      event_log:
+        catalog: ${var.catalog}
+        schema: ${resources.schemas.ops.name}
+        name: pipeline_event_log
