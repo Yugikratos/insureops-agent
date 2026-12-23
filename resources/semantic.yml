@@ -1,0 +1,27 @@
+resources:
+  jobs:
+    semantic_layer:
+      name: insureops-semantic-layer
+      description: Creates the metric views on gold and loads the business glossary
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: apply
+          environment_key: semantic
+          spark_python_task:
+            python_file: ../semantic/apply.py
+            parameters:
+              - --gold
+              - ${var.gold_schema}
+              - --glossary
+              - ${var.glossary_table}
+              - --warehouse
+              - ${var.sql_warehouse}
+              - --root
+              - ${workspace.file_path}/semantic
+      environments:
+        - environment_key: semantic
+          spec:
+            environment_version: "4"
+            dependencies:
+              - databricks-sdk==0.178.0
+              - pyyaml==6.0.2

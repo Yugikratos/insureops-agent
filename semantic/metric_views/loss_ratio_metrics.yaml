@@ -1,0 +1,27 @@
+version: 1.1
+comment: >-
+  Paid loss ratio on written premium, by region and product, over all data so far. It is not
+  an earned-premium loss ratio, and it has no time dimension.
+source: "{gold}.loss_ratio_inputs"
+dimensions:
+  - name: region
+    expr: region
+    comment: Region of the policy
+  - name: product
+    expr: product
+    comment: Insurance product
+measures:
+  - name: loss_ratio
+    expr: SUM(paid_amount) / SUM(written_premium)
+    comment: >-
+      Paid claims divided by written premium. 0.6 means 60 paid for every 100 of premium written.
+      Claims whose claimed amount failed validation are left out.
+  - name: written_premium
+    expr: SUM(written_premium)
+    comment: Annual premium of every policy written, including cancelled policies
+  - name: paid_amount
+    expr: SUM(paid_amount)
+    comment: Amount paid on validated claims for these policies
+  - name: policy_count
+    expr: SUM(policy_count)
+    comment: Number of policies written

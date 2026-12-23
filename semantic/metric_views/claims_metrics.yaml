@@ -1,0 +1,44 @@
+version: 1.1
+comment: >-
+  Claims volume and money, by the policy's region and product and the month of the loss.
+  One row in the source is one region, product and loss month.
+source: "{gold}.claims_summary"
+dimensions:
+  - name: region
+    expr: region
+    comment: Region of the policy, which is the policyholder's region
+  - name: product
+    expr: product
+    comment: Insurance product, such as Homeowners or Personal Auto
+  - name: loss_month
+    expr: loss_month
+    comment: First day of the month in which the loss happened
+  - name: loss_year
+    expr: YEAR(loss_month)
+    comment: Year in which the loss happened
+measures:
+  - name: claim_count
+    expr: SUM(claim_count)
+    comment: >-
+      Number of validated claims, whatever their status. Duplicates, claims without a known
+      policy and claims with a future loss date are not counted.
+  - name: open_claims
+    expr: SUM(open_claims)
+    comment: Claims not yet decided
+  - name: closed_claims
+    expr: SUM(closed_claims)
+    comment: Claims decided and paid
+  - name: denied_claims
+    expr: SUM(denied_claims)
+    comment: Claims decided and refused
+  - name: paid_amount
+    expr: SUM(total_paid)
+    comment: >-
+      Amount paid on claims. Claims whose claimed amount failed validation (negative) are left
+      out. The documents name no currency.
+  - name: claimed_amount
+    expr: SUM(total_claimed)
+    comment: Amount the policyholders claimed, leaving out claims that failed validation
+  - name: flagged_claims
+    expr: SUM(flagged_claims)
+    comment: Claims kept but left out of the amounts, because the claimed amount was negative

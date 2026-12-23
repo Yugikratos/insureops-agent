@@ -3,7 +3,9 @@
 | Suite | Status |
 |---|---|
 | `rag` | Policy agent: 34 draft questions, with a place for the owner's five |
-| `sql`, `triage` | Templates only |
+| `sql` | Analyst agent: 20 draft questions |
+| `routing` | Supervisor: 20 draft cases. Cannot run until `route()` is written |
+| `triage` | Template only |
 
 ```powershell
 python evals/run_evals.py rag
@@ -116,6 +118,29 @@ python evals/run_evals.py rag --retrieval-only --label my-change
 ```
 
 This runs only the search steps and reports `retrieval_hit_at_5`.
+
+## The sql suite
+
+```powershell
+python evals/compute_sql_expected.py   # after new data is loaded
+python evals/run_evals.py sql
+```
+
+| Metric | Applies to | Score |
+|---|---|---|
+| `sql_result_match` | Answerable questions | 1 if the query's rows contain the expected result |
+| `definition_used` | Answerable questions | 1 if every expected glossary term was used |
+| `refusal_accuracy` | All questions | 1 if the agent refused exactly when it should |
+
+`sql_result_match` compares result sets, never SQL text. Column names, column order, extra columns and
+row order are ignored, except that ranking questions check the order. Numbers may differ by 0.01.
+
+The expected results come from each question's `reference_sql`, run on the current data. They are
+stored with the claim count, and the eval stops if the data has changed since.
+
+## The routing suite
+
+`routing_accuracy` is 1 when `route()` returns exactly the expected agents, in any order.
 
 ## Owner questions
 

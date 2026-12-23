@@ -2,8 +2,8 @@
 
 A multi-agent assistant for an insurance data platform, built on Databricks Free Edition.
 
-**Status:** The data layer (phase 1) and the Policy agent (phase 2) work. The Analyst and DataOps
-agents, supervisor routing and the app are still stubs.
+**Status:** The data layer, the Policy agent and the Analyst agent work. The supervisor graph is
+built, but its routing decision is not written yet. The DataOps agent and the app are still stubs.
 All data is synthetic and belongs to Quillmark Mutual, an invented insurer.
 
 ## The problem
@@ -117,6 +117,21 @@ The Policy agent answers from twelve policy documents, or refuses.
 Each step is traced in MLflow with its chunk IDs. Index and endpoint names are set in
 [config/rag.yml](config/rag.yml).
 
+## Analyst agent
+
+The Analyst answers questions about claims figures, or refuses when the data is not there.
+
+1. It looks up business terms from the question in a glossary table, so "overpaid" means claim
+   leakage and "claims cost" means the paid amount.
+2. The model writes one query. Metric views hold the agreed definitions of claim count, paid amount,
+   claim leakage and loss ratio, so it uses those before plain tables.
+3. `run_readonly_sql` checks the query and runs it as an identity that can only read gold.
+4. If the query fails, the model gets the error and one more try.
+5. The model answers from the rows. The reply includes the SQL, the rows, the definitions used and
+   any assumptions.
+
+The metric views and glossary are defined in [semantic/](semantic/).
+
 ## Evaluation
 
 The Policy agent is scored on 34 draft questions written by Claude Code and five questions written
@@ -182,6 +197,7 @@ $env:DATABRICKS_CONFIG_PROFILE = "insureops"
 databricks bundle deploy
 databricks bundle run daily_batch    # adds the next day's batch; use --params days=14 to add more
 databricks bundle run policy_index   # chunks the policy documents and syncs the index
+databricks bundle run semantic_layer # creates the metric views and loads the glossary
 ```
 
 To commit, stage your files and use the helper. It refuses if lint, formatting or a fast test fails:
@@ -190,12 +206,15 @@ To commit, stage your files and use the helper. It refuses if lint, formatting o
 python scripts/commit.py -m "Describe the change"
 ```
 
-To run the Policy agent evaluation:
+To run the agent evaluations:
 
 ```powershell
 pip install -e ".[agent,evals]"
 python evals/run_evals.py rag
+python evals/run_evals.py sql
 ```
+
+The Analyst needs a read-only identity first: see [tools/README.md](tools/README.md).
 
 To write sample files locally instead:
 
@@ -211,9 +230,10 @@ python data/generate.py --out data/out --book-start 2026-12-01 --days 14
 | [pipeline/](pipeline/) | Bronze, silver and gold tables, and the quality rules |
 | [resources/](resources/) | Bundle resources: schemas, volume, pipeline, job, app |
 | [rag/](rag/) | Policy document chunking and index sync |
-| [config/](config/) | Search, index and experiment names |
-| [agent/](agent/) | Policy agent, stubs for the other agents, model provider switch |
-| [tools/](tools/) | Policy search tool and Unity Catalog function stubs |
+| [semantic/](semantic/) | Metric views and business glossary |
+| [config/](config/) | Search, index, warehouse and schema names |
+| [agent/](agent/) | Policy and Analyst agents, supervisor graph, model provider switch |
+| [tools/](tools/) | Policy search, read-only SQL, and Unity Catalog function stubs |
 | [app/](app/) | Streamlit app skeleton |
 | [evals/](evals/) | Golden sets, metrics and the MLflow runner |
 | [docs/](docs/) | Policy documents, workspace check, exam map |

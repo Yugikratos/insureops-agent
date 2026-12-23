@@ -56,7 +56,9 @@ databricks bundle validate
 databricks bundle deploy            # dev target
 databricks bundle run daily_batch   # next day's batch, then pipeline
 databricks bundle run policy_index  # chunk policy documents, then sync the AI Search index
+databricks bundle run semantic_layer # metric views and glossary
 python evals/run_evals.py rag       # needs the agent and evals extras
+python evals/run_evals.py sql       # also needs scripts/setup_readonly_principal.py run once
 ```
 
 ## Conventions
@@ -67,7 +69,10 @@ python evals/run_evals.py rag       # needs the agent and evals extras
 - Data-quality rules live only in `pipeline/dq_rules.py`. Each issue the generator can inject must
   map to one rule in `ISSUE_TO_RULE`.
 - Expectations must return true or false, never null.
-- Search, index and experiment names live only in `config/rag.yml`.
+- Search, index and experiment names live only in `config/rag.yml`. Warehouse, gold schema and
+  glossary names live only in `config/analyst.yml`.
+- Business definitions live only in `semantic/`: measures in the metric views, terms in the glossary.
+- After every eval run, commit the updated evals/results/ files in the same PR.
 - Try prompt changes on questions outside `evals/golden/rag.yaml`. Use the golden set only to
   measure, and never put its wording into a prompt.
 - The dev target prefixes schemas, so `insureops_bronze` deploys as `dev_insureops_bronze`.

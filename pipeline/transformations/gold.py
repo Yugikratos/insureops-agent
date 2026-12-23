@@ -88,3 +88,30 @@ def claim_leakage():
             "leakage_type",
         )
     )
+
+
+@dp.materialized_view(
+    name=f"{GOLD}.loss_ratio_inputs",
+    comment=(
+        "Written premium and paid claims per policy region and product, for the loss ratio. "
+        "Premium counts every policy written, including cancelled ones. Paid amounts leave out "
+        "claims whose claim_amount failed validation."
+    ),
+    table_properties={"quality": "gold"},
+)
+def loss_ratio_inputs():
+    policies = spark.read.table(f"{SILVER}.policies")
+    premium = policies.groupBy("region", "product").agg(
+        F.count("*").alias("policy_count"),
+        F.sum("annual_premium").alias("written_premium"),
+    )
+    paid = (
+        spark.read.table(f"{SILVER}.claims")
+        .where("is_amount_valid")
+        .join(policies.select("policy_id", "region", "product"), "policy_id")
+        .groupBy("region", "product")
+        .agg(F.count("*").alias("claim_count"), F.sum("paid_amount").alias("paid_amount"))
+    )
+    return premium.join(paid, ["region", "product"], "left").fillna(
+        0, ["claim_count", "paid_amount"]
+    )

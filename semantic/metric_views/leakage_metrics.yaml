@@ -1,0 +1,30 @@
+version: 1.1
+comment: >-
+  Claim leakage: money paid above what the policy entitled the claimant to. One row in the
+  source is one claim that was overpaid.
+source: "{gold}.claim_leakage"
+dimensions:
+  - name: region
+    expr: region
+    comment: Region of the policy
+  - name: product
+    expr: product
+    comment: Insurance product
+  - name: leakage_type
+    expr: leakage_type
+    comment: "Cause of the overpayment: deductible_not_applied, paid_on_denied_claim or overpayment"
+  - name: loss_month
+    expr: DATE_TRUNC('MONTH', loss_date)
+    comment: First day of the month in which the loss happened
+  - name: adjuster_id
+    expr: adjuster_id
+    comment: Adjuster who handled the claim
+measures:
+  - name: claim_leakage
+    expr: SUM(leakage_amount)
+    comment: >-
+      Paid amount minus the entitled amount, summed over overpaid claims. The entitlement is the
+      assessed loss less the deductible, capped at the coverage limit, and zero for a denied claim.
+  - name: leakage_claims
+    expr: COUNT(1)
+    comment: Number of claims paid above their entitlement

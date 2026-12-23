@@ -59,8 +59,9 @@ The exam guide calls Asset Bundles "Declarative Automation Bundles". They are th
 
 ## 7. Governance and Security
 
-- **Covered:** Managed tables in a three-level namespace, and table lineage.
-- **Left:** Managed compared with external tables; `GRANT`, `REVOKE` and `DENY`; column masks and row
+- **Covered:** Managed tables in a three-level namespace, table lineage, `GRANT` to a service
+  principal with the least access it needs, and metric views.
+- **Left:** Managed compared with external tables; `REVOKE` and `DENY`; column masks and row
   filters; ABAC policies. The fake customer emails and birth dates suit a masking exercise.
 
 ## Suggested next exercises

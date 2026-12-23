@@ -1,0 +1,42 @@
+# Business terms for the Analyst agent. apply.py loads them into the glossary table in the ops
+# schema. Each term points at the metric view that computes it, or is empty for a plain concept.
+- term: claim count
+  definition: Number of validated claims, whatever their status. Duplicates, claims without a known policy and claims with a future loss date are not counted.
+  metric_view: claims_metrics
+  synonyms: [number of claims, claims volume, claim volume, how many claims]
+- term: paid amount
+  definition: Amount paid on claims, leaving out claims whose claimed amount was negative. No currency is defined.
+  metric_view: claims_metrics
+  synonyms: [paid, payout, payouts, claims paid, claims cost, cost of claims, total paid]
+- term: claimed amount
+  definition: Amount the policyholders claimed, leaving out claims that failed validation.
+  metric_view: claims_metrics
+  synonyms: [amount claimed, claim value]
+- term: claim leakage
+  definition: Money paid above what the policy entitled the claimant to. The entitlement is the assessed loss less the deductible, capped at the coverage limit, and zero for a denied claim.
+  metric_view: leakage_metrics
+  synonyms: [leakage, overpay, overpaying, overpayment, overpayments, overpaid]
+- term: loss ratio
+  definition: Paid claims divided by written premium, by region and product over all data so far. Not an earned-premium loss ratio.
+  metric_view: loss_ratio_metrics
+  synonyms: [claims ratio, paid loss ratio]
+- term: written premium
+  definition: Annual premium of every policy written, including cancelled policies.
+  metric_view: loss_ratio_metrics
+  synonyms: [premium, premiums, gross written premium, GWP]
+- term: open claim
+  definition: A claim that has not yet been decided.
+  metric_view: claims_metrics
+  synonyms: [open claims, still open, pending claims, outstanding claims, unsettled claims]
+- term: denied claim
+  definition: A claim that was decided and refused.
+  metric_view: claims_metrics
+  synonyms: [denied, denied claims, declined, declined claims, rejected claims, turned down]
+- term: loss month
+  definition: The month in which the loss happened, not the month it was reported or paid.
+  metric_view: ""
+  synonyms: [month of loss, accident month]
+- term: region
+  definition: The policyholder's region. One of North, South, East, West and Central.
+  metric_view: ""
+  synonyms: [area, territory]

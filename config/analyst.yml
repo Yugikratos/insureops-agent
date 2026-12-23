@@ -1,0 +1,12 @@
+# Names for the Analyst agent and the semantic layer. The bundle includes this file as variables,
+# and agent/settings.py reads the same defaults.
+variables:
+  sql_warehouse:
+    description: SQL warehouse that runs read-only queries and the semantic-layer DDL
+    default: Serverless Starter Warehouse
+  gold_schema:
+    description: catalog.schema of the gold layer, where the metric views also live
+    default: workspace.dev_insureops_gold
+  glossary_table:
+    description: Business glossary for the Analyst agent
+    default: workspace.dev_insureops_ops.glossary

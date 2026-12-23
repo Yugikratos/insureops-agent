@@ -50,3 +50,19 @@ to share it.
 
 Hybrid scores are rank-based: the best match scored 1.0 in both test queries. They cannot be used to
 tell a good match from a poor one, so refusal is decided by the model and not by a score cut-off.
+
+## Semantic and gateway features (phase 3)
+
+Checked on 2026-12-24 with one read-only call each. IDs and hostnames are left out.
+
+| Feature | Call | Result |
+|---|---|---|
+| Unity Catalog metric views | `DESCRIBE FUNCTION measure` on the SQL warehouse | Available. The warehouse runs DBSQL 2026.49 |
+| Domains | `databricks domains list-domains` | Available (Public Preview). Only the default General domain exists |
+| Glossary (Pages) | `GET /api/2.0/knowledge/pages` | Responds with no pages. Status not confirmed in official docs |
+| Unity Ontology / Ontology Manager | `GET /api/2.0/ontology/domains` | 404. No separate API was found. Ontology Manager is a UI over domains and pages, and was not checked |
+| Genie One MCP | MCP `initialize` on `/ai-gateway/mcp-services/system.ai.genie_one_mcp` | Available. The old Beta path `/api/2.0/mcp/genie` also still answers, although its documented end of life was 2026-11-30 |
+| Unity Gateway | `databricks ai-gateway list-mcp-services` and `list-model-services` | Available. Lists MCP services and the Foundation Model services |
+
+This project uses metric views and a glossary table, because they can be created and queried with
+SQL. Domains, Pages and Genie One are not used yet.

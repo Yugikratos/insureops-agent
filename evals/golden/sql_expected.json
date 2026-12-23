@@ -1,0 +1,204 @@
+{
+ "computed": "2026-12-24",
+ "claim_count": 5696,
+ "results": {
+  "sql-01": [
+   [
+    5696
+   ]
+  ],
+  "sql-02": [
+   [
+    "East",
+    1101
+   ],
+   [
+    "West",
+    937
+   ],
+   [
+    "North",
+    1248
+   ],
+   [
+    "Central",
+    1273
+   ],
+   [
+    "South",
+    1137
+   ]
+  ],
+  "sql-03": [
+   [
+    "General Liability",
+    15880944.17
+   ],
+   [
+    "Commercial Property",
+    24124694.95
+   ],
+   [
+    "Personal Auto",
+    3494325.39
+   ],
+   [
+    "Homeowners",
+    8175487.05
+   ]
+  ],
+  "sql-04": [
+   [
+    9243381.15
+   ]
+  ],
+  "sql-05": [
+   [
+    1350
+   ]
+  ],
+  "sql-06": [
+   [
+    763475.91
+   ]
+  ],
+  "sql-07": [
+   [
+    "deductible_not_applied",
+    451639.11
+   ],
+   [
+    "paid_on_denied_claim",
+    69566.19
+   ],
+   [
+    "overpayment",
+    242270.61
+   ]
+  ],
+  "sql-08": [
+   [
+    "Personal Auto",
+    2.012216
+   ],
+   [
+    "General Liability",
+    2.164755
+   ],
+   [
+    "Homeowners",
+    3.347923
+   ],
+   [
+    "Commercial Property",
+    1.534023
+   ]
+  ],
+  "sql-09": [
+   [
+    3.293714
+   ]
+  ],
+  "sql-10": [
+   [
+    "East",
+    5735873.95
+   ],
+   [
+    "North",
+    5682517.28
+   ],
+   [
+    "West",
+    4552534.17
+   ],
+   [
+    "South",
+    5640427.32
+   ],
+   [
+    "Central",
+    5629724.1
+   ]
+  ],
+  "sql-11": [
+   [
+    "General Liability",
+    131
+   ],
+   [
+    "Commercial Property",
+    133
+   ],
+   [
+    "Personal Auto",
+    154
+   ],
+   [
+    "Homeowners",
+    154
+   ]
+  ],
+  "sql-12": [
+   [
+    1684
+   ]
+  ],
+  "sql-13": [
+   [
+    "Commercial Property"
+   ]
+  ],
+  "sql-14": [
+   [
+    66475.93
+   ]
+  ],
+  "sql-15": [
+   [
+    "ADJ-023",
+    38761.3
+   ],
+   [
+    "ADJ-015",
+    37711.22
+   ],
+   [
+    "ADJ-013",
+    34597.13
+   ]
+  ],
+  "sql-16": [
+   [
+    "General Liability",
+    214825.48,
+    7336140.47
+   ],
+   [
+    "Commercial Property",
+    340439.24,
+    15726422.52
+   ],
+   [
+    "Personal Auto",
+    59897.64,
+    1736556.11
+   ],
+   [
+    "Homeowners",
+    148313.55,
+    2441957.72
+   ]
+  ],
+  "sql-17": [
+   [
+    145255.18
+   ]
+  ],
+  "sql-18": [
+   [
+    24124694.95
+   ]
+  ]
+ }
+}

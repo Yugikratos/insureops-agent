@@ -19,12 +19,11 @@ Replace `{{catalog}}` and `{{schema}}` before running them. The bundle does not 
 | `get_dq_failures` | Failed expectations per rule and update | `pipeline_event_log` in the ops schema |
 | `trace_lineage` | Upstream tables of a table | `system.access.table_lineage` |
 | `sample_bad_rows` | Example rows that failed a rule | `claims_quarantine` in the silver schema |
-| `run_readonly_sql` | Ad hoc read-only query | See the decision below |
 
 ## Decision: `run_readonly_sql`
 
-A Unity Catalog SQL function cannot run a query passed in as text, so this will be a Python tool.
-It will be built in phase 3 and replaces the `.sql` stub. The tool:
+A Unity Catalog SQL function cannot run a query passed in as text, so this is a Python tool,
+`run_readonly_sql.py`. It takes and returns typed values, so an MCP server can register it. The tool:
 
 1. Parses the text with `sqlglot` and rejects anything it cannot parse.
 2. Allows exactly one statement, which must be a `SELECT`.
@@ -35,6 +34,21 @@ It will be built in phase 3 and replaces the `.sql` stub. The tool:
 
 The parser gives clear errors early. The grants are the real safeguard: they still hold if a
 query gets past the parser.
+
+It also blocks functions that read files, call services or read secrets, and the pipeline's
+internal `__` tables. Metric views live in the gold schema, so they are allowed.
+
+The identity is a service principal, created once by a workspace admin:
+
+```powershell
+python scripts/setup_readonly_principal.py --admin-profile insureops
+```
+
+The script stores the secret in a local CLI profile, `insureops-readonly`. Set
+`DATABRICKS_READONLY_PROFILE` to use another name. The secret expires after 90 days.
+
+`sql_catalog.py` reads the glossary and the gold schema for the Analyst with fixed queries, as the
+same identity. The glossary is in the ops schema, so the identity also has `SELECT` on that one table.
 
 ## Lineage delay
 

@@ -1,11 +1,12 @@
 """Run an evaluation suite and log the results to MLflow.
 
-Only the rag suite is implemented. It reports scores and never passes or fails: the owner
-will add thresholds in evals/thresholds.yaml.
+It reports scores and never passes or fails. evals/check_thresholds.py compares the saved
+rag results with evals/thresholds.yaml. The routing suite needs route() to be written first.
 
 Examples:
     python evals/run_evals.py rag
     python evals/run_evals.py rag --status OWNER
+    python evals/run_evals.py sql
     python evals/run_evals.py rag --retrieval-only --label query-rewrite
 """
 
@@ -23,7 +24,7 @@ from pathlib import Path
 import yaml
 
 GOLDEN = Path(__file__).parent / "golden"
-SUITES = ("sql", "rag", "triage")
+SUITES = ("sql", "rag", "routing", "triage")
 
 
 def load_cases(suite: str) -> list[dict]:
@@ -43,14 +44,14 @@ def with_retry(call: Callable[[], object], attempts: int = 3, wait_seconds: floa
             time.sleep(wait_seconds)
 
 
-def log_trace_scores(row: dict) -> None:
+def log_trace_scores(row: dict, source_id: str = "evals/scorers.py") -> None:
     """Attach each score to the question's trace, with the reason when it is below 1."""
     import mlflow
     from mlflow.entities import AssessmentSource
 
     from scorers import JUDGE_MODEL, JUDGED_METRICS
 
-    code = AssessmentSource(source_type="CODE", source_id="evals/scorers.py")
+    code = AssessmentSource(source_type="CODE", source_id=source_id)
     judge = AssessmentSource(source_type="LLM_JUDGE", source_id=JUDGE_MODEL)
     for metric, value in row["scores"].items():
         if value is not None:
@@ -61,7 +62,7 @@ def log_trace_scores(row: dict) -> None:
                 value=value,
                 source=judge if metric in JUDGED_METRICS else code,
                 rationale=row["reasons"].get(metric),
-                metadata=row["details"].get(metric),
+                metadata=row.get("details", {}).get(metric),
             )
             with_retry(feedback)
 
@@ -104,11 +105,13 @@ def run_retrieval(label: str) -> dict:
     return {"retrieval_hit_at_5": score, "n": len(rows)}
 
 
-def save_results(status: str | None, summary: dict, run_id: str, note: str = "") -> Path:
-    """Write the summary that the CI eval gate checks. Commit it after a run."""
+def save_results(
+    suite: str, status: str | None, summary: dict, run_id: str, note: str = ""
+) -> Path:
+    """Write a summary to evals/results/. Commit it after a run: the CI eval gate reads it."""
     from datetime import date
 
-    path = GOLDEN.parent / "results" / f"rag-{status or 'ALL'}.json"
+    path = GOLDEN.parent / "results" / f"{suite}-{status or 'ALL'}.json"
     path.parent.mkdir(exist_ok=True)
     record = {"recorded": date.today().isoformat(), "mlflow_run_id": run_id, "summary": summary}
     if note:
@@ -171,13 +174,90 @@ def run_rag(status: str | None = None) -> dict:
         mlflow.log_metrics({name: s["mean"] for name, s in summary.items()})
         mlflow.log_metrics({f"{name}_n": s["n"] for name, s in summary.items()})
         mlflow.log_dict({"summary": summary, "cases": rows}, "results.json")
-        save_results(status, summary, run.info.run_id)
+        save_results("rag", status, summary, run.info.run_id)
         mlflow.flush_trace_async_logging()
         # One request per score, so send them in parallel. Keep the pool small: each request may
         # ask the Databricks CLI for a token, and too many at once makes some of them fail.
         with ThreadPoolExecutor(3) as pool:
             list(pool.map(log_trace_scores, rows))
     return summary
+
+
+def run_sql(status: str | None = None) -> dict:
+    """Score the Analyst agent. Questions run four at a time, because they are independent."""
+    import mlflow
+
+    from agent.agents import analyst
+    from agent.settings import LLMSettings
+    from compute_sql_expected import EXPECTED, claim_count
+    from sql_scorers import SQL_METRICS, score_sql
+
+    use_experiment()
+    cases = [c for c in load_cases("sql") if status in (None, c["status"])]
+    if not cases:
+        raise SystemExit(f"No questions with status {status}")
+    expected = json.loads(EXPECTED.read_text(encoding="utf-8"))
+    if claim_count() != expected["claim_count"]:
+        raise SystemExit("The gold data has changed. Run evals/compute_sql_expected.py first.")
+
+    def run_case(case: dict) -> dict:
+        reply = analyst.answer_question(case["question"]).model_dump()
+        trace_id = mlflow.get_last_active_trace_id(thread_local=True)
+        scores, reasons = score_sql(case, reply, expected["results"].get(case["id"]))
+        keys = ("id", "type", "status", "question")
+        row = {k: case[k] for k in keys} | {"result": reply, "scores": scores, "reasons": reasons}
+        print(json.dumps(row, ensure_ascii=False, default=str), flush=True)
+        return row | {"trace_id": trace_id}
+
+    with mlflow.start_run(run_name="analyst-sql") as run:
+        mlflow.log_params(
+            {
+                "model": LLMSettings.from_env().model,
+                "cases": len(cases),
+                "claim_count": expected["claim_count"],
+            }
+        )
+        mlflow.log_text(analyst.SQL_PROMPT, "sql_prompt.txt")
+        mlflow.log_text(analyst.ANSWER_PROMPT, "answer_prompt.txt")
+        mlflow.log_artifact(str(GOLDEN / "sql.yaml"))
+        mlflow.log_artifact(str(EXPECTED))
+        with ThreadPoolExecutor(4) as pool:
+            rows = list(pool.map(run_case, cases))
+
+        summary = {}
+        for metric in SQL_METRICS:
+            values = [r["scores"][metric] for r in rows if r["scores"][metric] is not None]
+            if values:
+                summary[metric] = {"mean": sum(values) / len(values), "n": len(values)}
+        mlflow.log_metrics({name: s["mean"] for name, s in summary.items()})
+        mlflow.log_metrics({f"{name}_n": s["n"] for name, s in summary.items()})
+        mlflow.log_text(
+            json.dumps({"summary": summary, "cases": rows}, default=str), "results.json"
+        )
+        save_results("sql", status, summary, run.info.run_id)
+        mlflow.flush_trace_async_logging()
+        # Worker threads do not see the active run, so link their traces to it here.
+        mlflow.MlflowClient().link_traces_to_run([r["trace_id"] for r in rows], run.info.run_id)
+        with ThreadPoolExecutor(3) as pool:
+            list(pool.map(partial(log_trace_scores, source_id="evals/sql_scorers.py"), rows))
+    return summary
+
+
+def run_routing() -> dict:
+    """Score route() on the routing cases."""
+    from agent.supervisor import check_plan, route
+    from sql_scorers import routing_accuracy
+
+    rows = []
+    for case in load_cases("routing"):
+        try:
+            plan = check_plan(route(case["question"]))
+        except NotImplementedError as error:
+            raise SystemExit(f"Skipped: {error}") from None
+        score = routing_accuracy(case["agents"], plan["agents"])
+        rows.append({"id": case["id"], "expected": case["agents"], **plan, "score": score})
+        print(json.dumps(rows[-1]), flush=True)
+    return {"routing_accuracy": sum(r["score"] for r in rows) / len(rows), "n": len(rows)}
 
 
 def main() -> None:
@@ -187,10 +267,15 @@ def main() -> None:
     parser.add_argument("--label", default="check", help="Run name for --retrieval-only")
     parser.add_argument("--status", choices=("OWNER", "DRAFT"), help="Run only these questions")
     args = parser.parse_args()
-    if args.suite != "rag":
-        # TODO(owner): choose cases and scorers for the sql and triage suites.
-        raise NotImplementedError(f"The {args.suite} suite is designed by the repository owner")
-    result = run_retrieval(args.label) if args.retrieval_only else run_rag(args.status)
+    if args.suite == "triage":
+        # TODO(owner): choose cases and scorers for the triage suite.
+        raise NotImplementedError("The triage suite is designed by the repository owner")
+    if args.suite == "sql":
+        result = run_sql(args.status)
+    elif args.suite == "routing":
+        result = run_routing()
+    else:
+        result = run_retrieval(args.label) if args.retrieval_only else run_rag(args.status)
     print(json.dumps(result, indent=2))
 
 
