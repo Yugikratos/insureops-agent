@@ -27,10 +27,10 @@ rag:
     gate: true
   faithfulness:
     minimum: 0.72
-    baseline: 0.755
+    baseline: 0.849
     questions: 31
     gate: false
-    note: "The judge agreed with the owner on 7 of 10 calibration answers, and the figure check fails right answers with calculated amounts. Gate on it only once the judge improves."
+    note: "The baseline was 0.755 when this minimum was approved. It rose to 0.849 when the stored answers were rescored with a figure check that accepts amounts from the question and shown calculations. The judge agreed with 7 of 10 calibration labels, and scored 6 of 9 answers known to be wrong at 0.5 or less, so it is too lenient to gate on."
   grounded_numbers:
     minimum: 0.83
     baseline: 0.875
@@ -59,8 +59,8 @@ rag:
     questions: 31
     gate: true
 
-# PROPOSED only: the sql and routing minimums below are not approved and nothing checks them.
-# Same rule as above: one question's worth below the single run recorded in evals/results/.
+# The sql and routing minimums follow the same rule, from single runs over 25 and 20 draft
+# questions. The owner approved them on 2026-12-24.
 
 sql:
   sql_result_match:

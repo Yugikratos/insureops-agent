@@ -161,6 +161,30 @@ If the model call fails, the Analyst and the Policy agent both run, and the reco
 
 The DataOps agent is still a stub, so its questions are routed but not answered yet.
 
+## Security
+
+The Analyst runs SQL that a model wrote, so three layers limit what a query can do:
+
+| Layer | What it does | What it does not cover |
+|---|---|---|
+| Parser (`run_readonly_sql`) | Allows one `SELECT`, on gold tables and metric views only, calling only functions on a short list | Mistakes in the parser itself |
+| Read-only identity | Databricks denies the service principal the project's bronze, silver and ops tables, except the glossary | Functions, and the schemas that Databricks shares with every account user, such as `system.ai` |
+| Row limit | Returns at most 200 rows, and says when a result was cut off | What the query reads or runs |
+
+**What a review found.** The first parser blocked a list of risky functions. A review got
+`SELECT system.ai.python_exec(...)` past it, and it ran Python in Databricks' sandbox as the read-only
+identity. Databricks documents that sandbox as stateless and unable to access files. Whether it can
+reach the network was not tested. The review found no other way past the grants.
+
+**Why the `SELECT` grants did not stop it.** They control which tables an identity can read. Running a
+function needs a different permission, `EXECUTE`, and Databricks grants that on the whole `system.ai`
+schema to every account user. The function reads no table, so the table grants had nothing to deny.
+
+**Why the parser now uses an allowlist.** A blocklist is only as good as its author's knowledge of every
+risky function, and Databricks keeps adding new ones. The allowlist holds the aggregate, date, string,
+maths, conditional, cast and window functions that the Analyst needs, plus `MEASURE`. Anything else is
+rejected by name, so the agent can correct its query on the retry.
+
 ## Evaluation
 
 Details of every metric are in [evals/README.md](evals/README.md).
@@ -245,7 +269,8 @@ One run over 20 draft questions written by Claude Code. There are no owner quest
 The whole-graph times leave out questions that the supervisor refused or sent to DataOps, because no
 working agent runs for them.
 
-No thresholds apply to these two suites yet.
+The CI gate checks these results too: at least 0.95 for `sql_result_match`, `definition_used` and
+`routing_accuracy`, and 0.96 for `refusal_accuracy`.
 
 ## Run it
 

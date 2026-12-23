@@ -33,12 +33,15 @@ A Unity Catalog SQL function cannot run a query passed in as text, so this is a 
    permission is `SELECT` on the gold schema.
 
 The parser gives clear errors early. For tables, the grants are the real safeguard: they still hold
-if a query gets past the parser. Grants on tables do not cover functions. The identity can run
-`system.ai.python_exec`, a sandboxed Python runner that Databricks opens to every account user, so
-the parser allows built-in functions only.
+if a query gets past the parser. Grants on tables do not cover functions, and Databricks lets every account user
+run those in `system.ai`, such as `python_exec`. So for functions the parser is the safeguard.
 
-It also blocks functions that read files, call services or read secrets, and the pipeline's
-internal `__` tables. Metric views live in the gold schema, so they are allowed.
+It therefore uses an allowlist: `MEASURE`, and the aggregate, date, string, maths, conditional, cast and
+window functions that the Analyst needs. Any other function is rejected by name. To add one, put it in
+`ALLOWED_FUNCTIONS` or `ALLOWED_NAMES`, after checking that it only computes a value from its arguments.
+
+The parser also rejects the pipeline's internal `__` tables. Metric views live in the gold schema, so they
+are allowed.
 
 The identity is a service principal, created once by a workspace admin:
 

@@ -4,7 +4,7 @@ A query must parse, be exactly one SELECT, and touch only tables, views and metr
 gold schema. LIMIT 200 is added if the query has none. It then runs through the SQL Statement
 Execution API as the read-only service principal, whose only data permission is SELECT on gold.
 The grants are the real safeguard for tables. They do not cover functions: every account user may
-run built-in ones such as system.ai.python_exec, so blocking those is up to the parser.
+run system.ai.python_exec, for example. So the parser allows only the functions on a short list.
 
 ``run_readonly_sql`` takes and returns plain typed values, so an MCP server can register it.
 """
@@ -25,25 +25,35 @@ from agent.settings import analyst_settings, readonly_profile
 
 DIALECT = "databricks"
 LIMIT = 200
-# Functions that read files, call out to services, read secrets or reach the JVM.
-BLOCKED_FUNCTIONS = {
-    "cloud_files_state",
-    "event_log",
-    "http_request",
-    "java_method",
-    "list_secrets",
-    "read_files",
-    "read_kafka",
-    "read_kinesis",
-    "read_pubsub",
-    "read_pulsar",
-    "read_statestore",
-    "reflect",
-    "secret",
-    "try_reflect",
-    "try_secret",
-    "vector_search",
+# Everything the Analyst may call. Anything else is rejected, including functions that Databricks
+# adds later. The list holds sqlglot's node types, because sqlglot renames functions as it parses:
+# YEAR(x) also contains a TsOrDsToDate, and MAX_BY becomes ArgMax.
+ALLOWED_FUNCTIONS = {
+    # Logic that sqlglot treats as functions
+    *(exp.And, exp.Or, exp.Exists),
+    # Aggregate
+    *(exp.Count, exp.CountIf, exp.Sum, exp.Avg, exp.Min, exp.Max, exp.Median, exp.AnyValue),
+    *(exp.Quantile, exp.ApproxQuantile, exp.ApproxDistinct, exp.ArgMax, exp.ArgMin),
+    *(exp.Stddev, exp.StddevSamp, exp.StddevPop, exp.Variance, exp.VariancePop),
+    # Date
+    *(exp.CurrentDate, exp.TimestampTrunc, exp.DateTrunc, exp.Year, exp.Quarter, exp.Month),
+    *(exp.Day, exp.DayOfMonth, exp.DayOfWeek, exp.WeekOfYear, exp.AddMonths, exp.TsOrDsAdd),
+    *(exp.TimestampAdd, exp.DateDiff, exp.MonthsBetween, exp.LastDay, exp.TsOrDsToDate),
+    *(exp.TimeToStr, exp.TimeStrToTime, exp.Extract),
+    # String
+    *(exp.Lower, exp.Upper, exp.Trim, exp.Concat, exp.ConcatWs, exp.Substring, exp.Left),
+    *(exp.Right, exp.Length, exp.Replace, exp.Initcap, exp.Contains, exp.StartsWith, exp.EndsWith),
+    # Maths
+    *(exp.Round, exp.Abs, exp.Ceil, exp.Floor, exp.Sqrt, exp.Pow, exp.Ln, exp.Log, exp.Sign),
+    *(exp.Greatest, exp.Least, exp.SafeDivide),
+    # Conditional and cast
+    *(exp.Coalesce, exp.Nullif, exp.If, exp.Case, exp.Cast, exp.TryCast),
+    # Window
+    *(exp.RowNumber, exp.Rank, exp.DenseRank, exp.PercentRank, exp.CumeDist, exp.Ntile),
+    *(exp.Lag, exp.Lead, exp.FirstValue, exp.LastValue),
 }
+# Functions that sqlglot has no type for, by name.
+ALLOWED_NAMES = {"measure", "mean", "make_date", "date_part"}
 NUMERIC_TYPES = {"BYTE", "SHORT", "INT", "LONG", "FLOAT", "DOUBLE", "DECIMAL"}
 
 
@@ -63,8 +73,18 @@ class QueryResult(BaseModel):
     truncated: bool
 
 
-def _function_name(node: exp.Func) -> str:
-    return (node.name if isinstance(node, exp.Anonymous) else node.sql_name()).lower()
+def _is_allowed(node: exp.Func) -> bool:
+    if isinstance(node, exp.Anonymous):
+        return node.name.lower() in ALLOWED_NAMES
+    return type(node) in ALLOWED_FUNCTIONS
+
+
+def _reject_function(node: exp.Expression) -> None:
+    name = node.sql(dialect=DIALECT).split("(")[0].replace("`", "").lower()
+    raise QueryRejected(
+        f"The function {name} is not allowed. Use only MEASURE and common aggregate, date, "
+        "string, maths, conditional, cast and window functions."
+    )
 
 
 def check_query(sql: str, gold_schema: str | None = None) -> str:
@@ -88,12 +108,11 @@ def check_query(sql: str, gold_schema: str | None = None) -> str:
             raise QueryRejected(f"The query contains a {node.key.upper()}, which is not allowed.")
         if isinstance(node, (exp.Parameter, exp.Placeholder)):
             raise QueryRejected("Write values into the query. Parameters are not allowed.")
+        # A function from a schema, such as system.ai.python_exec, is never allowed.
         if isinstance(node, exp.Dot) and isinstance(node.expression, exp.Func):
-            raise QueryRejected("Functions from a schema are not allowed, only built-in ones.")
-        if isinstance(node, exp.Func) and (
-            _function_name(node) in BLOCKED_FUNCTIONS or _function_name(node).startswith("ai_")
-        ):
-            raise QueryRejected(f"The function {_function_name(node)} is not allowed.")
+            _reject_function(node)
+        if isinstance(node, exp.Func) and not _is_allowed(node):
+            _reject_function(node)
 
     ctes = {cte.alias_or_name.lower() for cte in query.find_all(exp.CTE)}
     if len(ctes) != len(query.ctes):

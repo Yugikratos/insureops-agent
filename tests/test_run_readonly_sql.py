@@ -1,4 +1,6 @@
 import asyncio
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -69,14 +71,21 @@ def test_allowed(sql):
         (f"SELECT ai_query('model', 'hi') FROM {VIEW}", "ai_query"),
         (f"SELECT http_request(conn => 'x', method => 'GET', path => '/') FROM {VIEW}", "http"),
         (f"SELECT * FROM {GOLD}.__materialization_x", "internal"),
-        ("SELECT * FROM IDENTIFIER('workspace.dev_insureops_silver').claims", "plain names"),
-        ("SELECT * FROM workspace.IDENTIFIER('dev_insureops_silver').claims", "plain names"),
-        ("SELECT * FROM IDENTIFIER('system').dev_insureops_gold.claims_summary", "plain names"),
+        (
+            "SELECT * FROM IDENTIFIER('workspace.dev_insureops_silver').claims",
+            "function identifier",
+        ),
+        (
+            "SELECT * FROM workspace.IDENTIFIER('dev_insureops_silver').claims",
+            "function identifier",
+        ),
+        (
+            "SELECT * FROM IDENTIFIER('system').dev_insureops_gold.claims_summary",
+            "function identifier",
+        ),
         ("SELECT * FROM :s.claims", "not allowed|plain names"),
         (f"SELECT * FROM {VIEW} WHERE region = :r", "Parameters"),
-        (f"SELECT system.ai.python_exec('print(1)') FROM {VIEW}", "built-in"),
-        (f"SELECT `system`.`ai`.`python_exec`('print(1)') FROM {VIEW}", "built-in"),
-        (f"SELECT workspace.dev_insureops_silver.f(1) FROM {VIEW}", "built-in"),
+        (f"SELECT workspace.dev_insureops_silver.f(1) FROM {VIEW}", "dev_insureops_silver.f "),
         (f"SELECT * FROM (WITH a AS (SELECT 1 x FROM {VIEW}) SELECT * FROM a) s", "WITH"),
         (f"WITH __x AS (SELECT 1 a FROM {VIEW}) SELECT * FROM __x", "internal"),
         (f"SELECT 'abc FROM {VIEW}", "parse"),
@@ -87,6 +96,92 @@ def test_allowed(sql):
 def test_rejected(sql, reason):
     with pytest.raises(QueryRejected, match=reason):
         check(sql)
+
+
+PYTHON = "function system.ai.python_exec is not allowed"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "system.ai.python_exec('print(1)')",
+        "`system`.`ai`.`python_exec`('print(1)')",
+        "SYSTEM.Ai.Python_Exec('print(1)')",
+        "`System`.ai.`PYTHON_exec`('print(1)')",
+    ],
+)
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT {call} FROM {view}",
+        "WITH a AS (SELECT {call} AS x FROM {view}) SELECT x FROM a",
+        "SELECT x FROM (SELECT {call} AS x FROM {view}) s",
+        "SELECT region FROM {view} WHERE {call} = '1'",
+        "SELECT region FROM {view} ORDER BY {call}",
+        "SELECT region FROM {view} GROUP BY region HAVING MAX({call}) = '1'",
+        "SELECT ROUND(COALESCE({call}, 1)) FROM {view}",
+        "SELECT SUM(1) OVER (PARTITION BY {call}) FROM {view}",
+        "SELECT region FROM {view} WHERE region IN (SELECT {call} FROM {view})",
+    ],
+)
+def test_python_exec_is_rejected_everywhere_by_name(query, call):
+    with pytest.raises(QueryRejected, match=PYTHON):
+        check(query.format(call=call, view=VIEW))
+
+
+def test_python_exec_as_a_table_is_rejected():
+    with pytest.raises(QueryRejected, match="not allowed"):
+        check("SELECT * FROM system.ai.python_exec('print(1)')")
+
+
+@pytest.mark.parametrize(
+    ("call", "name"),
+    [
+        ("uuid()", "uuid"),
+        ("repeat('a', 1000000)", "repeat"),
+        ("current_user()", "current_user"),
+        ("sequence(1, 1000000)", "sequence"),
+        ("explode(array(1, 2))", "explode"),
+        ("from_json('{}', 'a INT')", "from_json"),
+        ("java_method('a', 'b')", "java_method"),
+        ("some_future_function(1)", "some_future_function"),
+    ],
+)
+def test_a_builtin_that_is_not_on_the_list_is_named(call, name):
+    with pytest.raises(QueryRejected, match=f"The function {name} is not allowed"):
+        check(f"SELECT {call} FROM {VIEW}")
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        "MEASURE(a), COUNT(*), COUNT(DISTINCT a), COUNT_IF(a > 1), SUM(a), AVG(a), MEAN(a), MIN(a)",
+        "MAX(a), MEDIAN(a), PERCENTILE(a, 0.5), APPROX_PERCENTILE(a, 0.5), MAX_BY(a, b)",
+        "MIN_BY(a, b), APPROX_COUNT_DISTINCT(a), STDDEV(a), VARIANCE(a), VAR_POP(a), ANY_VALUE(a)",
+        "CURRENT_DATE(), DATE_TRUNC('MONTH', a), TRUNC(a, 'YEAR'), YEAR(a), QUARTER(a), MONTH(a)",
+        "DAY(a), DAYOFWEEK(a), WEEKOFYEAR(a), ADD_MONTHS(a, 1), DATE_ADD(a, 1), DATE_SUB(a, 1)",
+        "DATEADD(MONTH, 1, a), DATEDIFF(a, b), MONTHS_BETWEEN(a, b), LAST_DAY(a), TO_DATE(a)",
+        "MAKE_DATE(2026, 1, 1), DATE_FORMAT(a, 'MMM'), EXTRACT(YEAR FROM a), DATE_PART('YEAR', a)",
+        "LOWER(a), UPPER(a), TRIM(a), LTRIM(a), CONCAT(a, b), CONCAT_WS('-', a), SUBSTR(a, 1, 2)",
+        "LEFT(a, 1), RIGHT(a, 1), LENGTH(a), REPLACE(a, 'b', 'c'), INITCAP(a), CONTAINS(a, 'b')",
+        "ROUND(a, 2), ABS(a), CEIL(a), FLOOR(a), SQRT(a), POWER(a, 2), LN(a), LOG10(a), MOD(a, 2)",
+        "SIGN(a), GREATEST(a, b), LEAST(a, b), TRY_DIVIDE(a, b), STARTSWITH(a, 'b')",
+        "COALESCE(a, b), NVL(a, b), NULLIF(a, b), IF(a > 1, 1, 0), CASE WHEN a > 1 THEN 1 END",
+        "CAST(a AS INT), TRY_CAST(a AS DATE), a::DATE, DATE'2026-01-01'",
+        "ROW_NUMBER() OVER (ORDER BY a), RANK() OVER (ORDER BY a), DENSE_RANK() OVER (ORDER BY a)",
+        "NTILE(4) OVER (ORDER BY a), LAG(a) OVER (ORDER BY a), LEAD(a) OVER (ORDER BY a)",
+        "FIRST_VALUE(a) OVER (ORDER BY a), SUM(a) OVER (PARTITION BY b ORDER BY a)",
+    ],
+)
+def test_the_functions_an_analyst_needs_are_allowed(calls):
+    assert check(f"SELECT {calls} FROM {VIEW} WHERE a LIKE 'x%' AND b IN (1, 2) OR NOT c IS NULL")
+
+
+def test_sql_from_the_last_eval_is_still_accepted_unchanged():
+    path = Path(__file__).parent / "data" / "analyst_sql.json"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert len(stored) == 22
+    assert {k: check(sql) for k, sql in stored.items()} == stored
 
 
 def test_limit_is_added_only_when_missing():

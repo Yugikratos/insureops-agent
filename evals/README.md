@@ -168,10 +168,9 @@ The five in `golden/rag.yaml` were drafted with AI assistance and reviewed by th
 
 ## Thresholds
 
-[thresholds.yaml](thresholds.yaml) holds the minimums the owner approved for the `rag` suite, unchanged
-from [thresholds.proposed.yaml](thresholds.proposed.yaml). That file also proposes minimums for `sql`
-and `routing`, which are not applied. `faithfulness`, `partial_answer_accuracy` and
-`premise_correction` are report only.
+[thresholds.yaml](thresholds.yaml) holds the minimums the owner approved for the `rag`, `sql` and
+`routing` suites. [thresholds.proposed.yaml](thresholds.proposed.yaml) records how each was set.
+`faithfulness`, `partial_answer_accuracy` and `premise_correction` are report only.
 
 CI has no Databricks login, so its eval gate does not run the eval. It checks the summary that the
 last run saved in [results/](results/):

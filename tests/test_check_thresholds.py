@@ -3,7 +3,7 @@ import json
 import pytest
 import yaml
 
-from check_thresholds import RESULTS, THRESHOLDS, check, main
+from check_thresholds import SUITES, THRESHOLDS, check, main
 
 RULES = {
     "a": {"minimum": 0.9, "gate": True},
@@ -24,27 +24,45 @@ def test_a_missing_gated_metric_fails():
     assert failures == ["a: no result"]
 
 
-@pytest.mark.parametrize(("mean", "code"), [(0.95, 0), (0.5, 1)])
-def test_exit_code(tmp_path, mean, code):
-    thresholds, results = tmp_path / "t.yaml", tmp_path / "r.json"
-    thresholds.write_text(yaml.safe_dump({"rag": RULES}))
-    summary = {"a": {"mean": mean, "n": 3}}
-    results.write_text(json.dumps({"recorded": "today", "summary": summary}))
-    assert main(["--thresholds", str(thresholds), "--results", str(results)]) == code
+def write_files(folder, skip=()):
+    """Passing thresholds and results for every suite, except those in skip."""
+    thresholds = folder / "t.yaml"
+    thresholds.write_text(yaml.safe_dump({s: RULES for s in SUITES if s not in skip}))
+    for file_name in SUITES.values():
+        record = {"recorded": "today", "summary": {"a": {"mean": 0.95, "n": 3}}}
+        (folder / file_name).write_text(json.dumps(record))
+    return ["--thresholds", str(thresholds), "--results", str(folder)]
 
 
-def test_committed_thresholds_match_the_proposal():
-    proposed = yaml.safe_load((THRESHOLDS.parent / "thresholds.proposed.yaml").read_text())
-    # The proposal may also hold suites that the owner has not approved yet.
-    assert yaml.safe_load(THRESHOLDS.read_text())["rag"] == proposed["rag"]
-    assert {m for m, r in proposed["rag"].items() if not r["gate"]} == {
+def test_passes_when_every_suite_is_above_its_minimum(tmp_path):
+    assert main(write_files(tmp_path)) == 0
+
+
+@pytest.mark.parametrize("suite", ["rag", "sql", "routing"])
+def test_fails_when_any_suite_is_low_or_missing(tmp_path, suite):
+    arguments = write_files(tmp_path)
+    path = tmp_path / SUITES[suite]
+    path.write_text(json.dumps({"recorded": "x", "summary": {"a": {"mean": 0.5, "n": 3}}}))
+    assert main(arguments) == 1
+    path.unlink()
+    assert main(arguments) == 1
+    assert main(write_files(tmp_path, skip=[suite])) == 1
+
+
+def test_committed_minimums_match_the_proposal():
+    def rules(path):
+        suites = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return {(s, m): (r["minimum"], r["gate"]) for s in suites for m, r in suites[s].items()}
+
+    approved = rules(THRESHOLDS)
+    assert approved == rules(THRESHOLDS.parent / "thresholds.proposed.yaml")
+    assert {suite for suite, _ in approved} == set(SUITES)
+    assert {metric for (_, metric), (_, gate) in approved.items() if not gate} == {
         "faithfulness",
         "partial_answer_accuracy",
         "premise_correction",
     }
 
 
-def test_recorded_results_cover_every_gated_metric():
-    recorded = json.loads(RESULTS.read_text())
-    gated = {m for m, r in yaml.safe_load(THRESHOLDS.read_text())["rag"].items() if r["gate"]}
-    assert gated <= set(recorded["summary"])
+def test_recorded_results_pass_the_committed_thresholds():
+    assert main([]) == 0
