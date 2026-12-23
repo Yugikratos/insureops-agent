@@ -380,3 +380,18 @@ def test_with_retry_gives_up_after_three_attempts(failures, succeeds):
         with pytest.raises(ConnectionError):
             with_retry(flaky, wait_seconds=0)
         assert len(calls) == 3
+
+
+def test_claim_figures_follow_the_grounded_numbers_rule():
+    quote = "Payment equals the loss less the 1,000 deductible."
+    chunks = [chunk("A", quote)]
+
+    def check(claim):
+        claims = [Claim(claim=claim, reason="r", quote=quote)]
+        (checked,) = check_quotes(claims, chunks, "The loss is 18,000.")
+        return checked.supported, checked.figures_missing
+
+    assert check("18,000 - 1,000 = 17,000 is paid.") == (True, [])
+    assert check("The loss is 18,000 and the deductible 1,000.") == (True, [])
+    assert check("We pay 17,000.") == (False, ["number 17000"])
+    assert check("18,000 - 1,000 = 17,000 dollars is paid.") == (False, ["currency USD"])

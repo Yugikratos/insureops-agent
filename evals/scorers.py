@@ -11,7 +11,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from agent.agents.policy import PolicyAnswer
-from grounded_numbers import calculations, figures, has_figures, ungrounded_figures
+from grounded_numbers import calculations, has_figures, ungrounded_figures
 from tools.search_policies import PolicyChunk
 
 # Not the agent's model, so that the judge does not share its blind spots.
@@ -97,27 +97,31 @@ def _ask_judge(schema: type[BaseModel], prompt: str):
     return judge.with_retry(stop_after_attempt=3).invoke(prompt)
 
 
-def figures_not_in_quote(claim: str, quote: str) -> list[str]:
-    """Numbers and currencies in the claim that its quote does not contain."""
-    stated, quoted = figures(claim, is_source=False), figures(quote, is_source=True)
+def figures_not_in_quote(claim: str, quote: str, question: str = "") -> list[str]:
+    """Numbers and currencies in the claim that its quote does not account for.
+
+    The rule is the one grounded_numbers uses, with the quote as the only cited text: a number
+    may also come from the question, or from a calculation the claim shows. A currency must be
+    in the quote.
+    """
     return [
-        f"{kind} {v}"
-        for kind in ("number", "currency")
-        for v in sorted(stated[kind] - quoted[kind])
+        f for f in ungrounded_figures(claim, [quote], question) if f.startswith(("number", "curr"))
     ]
 
 
-def check_quotes(claims: list[Claim], chunks: list[PolicyChunk]) -> list[CheckedClaim]:
+def check_quotes(
+    claims: list[Claim], chunks: list[PolicyChunk], question: str = ""
+) -> list[CheckedClaim]:
     """Mark a claim as supported only if code confirms the judge's quote.
 
-    The quote must be an exact part of a retrieved chunk, and every number and currency in the
-    claim must appear in the quote. The second check catches "$50,000" proved by "50,000".
+    The quote must be an exact part of a retrieved chunk, and the claim's numbers and currencies
+    must be accounted for (see figures_not_in_quote). This catches "$50,000" proved by "50,000".
     """
     checked = []
     for claim in claims:
         quote = claim.quote.strip()
         found = bool(quote) and any(quote in c.content for c in chunks)
-        missing = figures_not_in_quote(claim.claim, quote) if found else []
+        missing = figures_not_in_quote(claim.claim, quote, question) if found else []
         checked.append(
             CheckedClaim(
                 **claim.model_dump(),
@@ -136,7 +140,7 @@ def judge_faithfulness(question: str, answer: str, chunks: list[PolicyChunk]) ->
     claims = _ask_judge(Claims, prompt).claims
     if not claims:
         raise ValueError(f"The judge found no claims in: {answer}")
-    return check_quotes(claims, chunks)
+    return check_quotes(claims, chunks, question)
 
 
 def judge_premise(question: str, answer: str, correction: str) -> PremiseVerdict:
