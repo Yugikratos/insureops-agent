@@ -3,14 +3,20 @@ name = "insureops-agent"
 version = "0.1.0"
 description = "Multi-agent operations assistant for an insurance data platform on Databricks"
 requires-python = ">=3.11"
-dependencies = ["databricks-sdk>=0.40"]
+dependencies = [
+    "databricks-sdk>=0.40",
+    "mlflow-tracing>=3",
+    "pydantic>=2",
+    "pyyaml>=6",
+]
 
 [project.optional-dependencies]
 dev = [
     "faker>=30",
     "langgraph>=1",
+    "mcp>=1.10,<2",  # databricks-mcp still depends on 1.x
+    "pre-commit>=4",
     "pytest>=8",
-    "pyyaml>=6",
     "ruff>=0.9",
     "streamlit>=1.40,<2",
 ]
@@ -28,16 +34,18 @@ requires = ["setuptools>=75"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["agent", "agent.agents"]
+packages = ["agent", "agent.agents", "tools"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = [".", "data", "pipeline"]
+addopts = "-m 'not slow'"
+markers = ["slow: calls a model on Databricks. Run with: pytest -m slow"]
+pythonpath = [".", "data", "pipeline", "rag", "evals", "scripts"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = [".", "data", "pipeline"]
+src = [".", "data", "pipeline", "rag", "evals"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]

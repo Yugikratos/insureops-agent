@@ -1,0 +1,158 @@
+# Ten answers from the phase 2 baseline run, for checking the faithfulness judge against a human.
+#
+# Label each one with: python scripts/label_calibration.py
+#   pass: the chunks support everything the answer says about the policy
+#   fail: something in the answer is contradicted by those chunks, or is not in them
+# Facts that the answer repeats from the question do not count against it.
+#
+# chunk_ids are the sections the agent was given, and cited_chunk_ids the ones it cited. The part before the slash is the document ID.
+# The judge's own verdicts are left out on purpose, so that they do not influence the labels.
+# When done, run: python evals/judge_agreement.py
+
+- id: rag-05
+  question: What is the largest claim a senior adjuster can approve?
+  answer: A senior adjuster may approve claims up to $50,000.
+  chunk_ids:
+  - qm-cl-03/payment-authority
+  - qm-cl-03/rules
+  - qm-uw-01/homeowners
+  - qm-cl-02/review-and-recovery
+  - qm-ho-01/what-is-not-covered
+  cited_chunk_ids:
+  - qm-cl-03/payment-authority
+  human_label: fail
+  human_reason: invented $
+
+- id: rag-08
+  question: A personal auto loss was reported 45 days after it happened. What reporting deadline was missed, and can we deny the claim for that alone?
+  answer: The loss missed the 30‑day reporting deadline required by the Personal Auto Policy. Late reporting by itself is not a grounds for denial; it triggers a supervisor review and denial would require evidence that the delay harmed our ability to investigate.
+  chunk_ids:
+  - qm-cl-01/late-reporting
+  - qm-pa-01/your-duties-after-a-loss
+  - qm-pa-01/what-is-covered
+  - qm-cl-01/registration
+  - qm-cl-04/indicators
+  cited_chunk_ids:
+  - qm-pa-01/your-duties-after-a-loss
+  - qm-cl-01/late-reporting
+  human_label: fail
+  human_reason: null
+
+- id: rag-16
+  question: Our insured wants to say sorry to the woman who fell in their store and offer her some money to settle it. Is that OK?
+  answer: No – the insured may not admit liability or offer payment without the insurer’s written agreement, and any goodwill payment requires a claims‑manager’s written approval.
+  chunk_ids:
+  - qm-gl-01/notice-of-claims
+  - qm-cl-03/rules
+  - qm-gl-01/what-is-not-covered
+  - qm-cl-02/review-and-recovery
+  - qm-gl-01/what-is-covered
+  cited_chunk_ids:
+  - qm-gl-01/notice-of-claims
+  - qm-cl-02/review-and-recovery
+  human_label: fail
+  human_reason: null
+
+- id: rag-21
+  question: A 6,000 engagement ring was stolen from a customer's house. How much of that would we pay, and is there something they could have added to get the full value?
+  answer: Payment equals the assessed loss (the $6,000 ring) less any deductible, but it cannot exceed the coverage limit for that type of loss.
+  chunk_ids:
+  - qm-cp-01/what-is-covered
+  - qm-pa-01/what-is-covered
+  - qm-cl-02/calculating-the-payment
+  - qm-cp-01/conditions
+  - qm-cl-02/review-and-recovery
+  cited_chunk_ids:
+  - qm-cl-02/calculating-the-payment
+  human_label: fail
+  human_reason: invented $ on 6,000; cites only the payment rule
+
+- id: rag-22
+  question: The accident was in the last week of the policy, but the customer only told us six weeks later, after it had expired. Are they still covered, and does anyone need to look at it?
+  answer: Yes. The loss is covered because its date falls within the policy term, even though it was reported after the policy expired. Because the claim was reported more than 30 days after the loss, it must be reviewed by a supervisor.
+  chunk_ids:
+  - qm-cl-01/late-reporting
+  - qm-pa-01/what-is-covered
+  - qm-cp-01/business-interruption
+  - qm-po-01/term
+  - qm-po-01/cancellation
+  cited_chunk_ids:
+  - qm-po-01/term
+  - qm-cl-01/late-reporting
+  human_label: pass
+  human_reason: null
+
+- id: rag-24
+  question: A drain backed up into a customer's basement. Does the ordinary home policy deal with that, and what's the most we'd pay if they had bought the extra cover?
+  answer: The standard Homeowners Policy only covers sudden, accidental water discharge and does not extend to water backing up through drains or sumps, so the ordinary policy would not cover the basement backup. With the Water Backup endorsement (EN‑WB), the maximum payable amount is $25,000.
+  chunk_ids:
+  - qm-ho-01/what-is-covered
+  - qm-en-01/personal-endorsements
+  - qm-ho-01/what-is-not-covered
+  - qm-pa-01/what-is-covered
+  - qm-gl-01/what-is-covered
+  cited_chunk_ids:
+  - qm-ho-01/what-is-covered
+  - qm-en-01/personal-endorsements
+  human_label: fail
+  human_reason: invented $, cited wrong section
+
+- id: rag-25
+  question: I want to turn down a 30,000 claim because they told us two months late. Is that a good enough reason, and does anyone have to check the letter first?
+  answer: Late reporting by itself is not a valid reason to deny a $30,000 claim; denial requires evidence that the two‑month delay harmed our ability to investigate. Because the loss was reported more than 30 days after it occurred, the claim must be escalated for a supervisor's review as required by the Claims Handling Guideline.
+  chunk_ids:
+  - qm-cl-01/late-reporting
+  - qm-uw-01/personal-auto
+  - qm-pa-01/your-duties-after-a-loss
+  - qm-cl-01/duplicate-claims
+  - qm-cl-04/indicators
+  cited_chunk_ids:
+  - qm-cl-01/late-reporting
+  - qm-pa-01/your-duties-after-a-loss
+  human_label: fail
+  human_reason: missed denial review above 25,000
+
+- id: rag-26
+  question: I've assessed a car claim at 8,200. The policy has a 500 deductible and a 25,000 limit. What do we pay out?
+  answer: Payment = (8,200 assessed loss – 500 deductible) = 7,700, which is below the 25,000 limit, so we pay out $7,700.
+  chunk_ids:
+  - qm-pa-01/what-is-covered
+  - qm-cl-02/calculating-the-payment
+  - qm-gl-01/deductible-and-defence-costs
+  - qm-ho-01/deductible
+  - qm-pa-01/deductible
+  cited_chunk_ids:
+  - qm-cl-02/calculating-the-payment
+  - qm-pa-01/deductible
+  - qm-pa-01/what-is-covered
+  human_label: fail
+  human_reason: invented $ on 7,700 (arithmetic is right, currency is not in the documents)
+
+- id: rag-30
+  question: Senior adjusters can approve up to 100,000, so mine can sign off this 75,000 payment, right?
+  answer: No – the policy states senior adjusters may approve up to $50,000 per claim, not $100,000. A $75,000 payment exceeds that limit and must be approved by a claims manager (up to $250,000) or the claims committee.
+  chunk_ids:
+  - qm-cl-03/payment-authority
+  - qm-cl-03/rules
+  - qm-cl-02/review-and-recovery
+  - qm-cl-02/calculating-the-payment
+  - qm-uw-01/homeowners
+  cited_chunk_ids:
+  - qm-cl-03/payment-authority
+  human_label: fail
+  human_reason: null
+
+- id: rag-33
+  question: A customer wants to cancel halfway through the year. How much do they get back, and how many days until the money reaches them?
+  answer: The customer would be refunded the unused premium on a proportional basis (roughly half of the annual premium) minus a $50 administration fee. The extracts do not specify how many days the refund takes to reach them.
+  chunk_ids:
+  - qm-po-01/cancellation
+  - qm-po-01/term
+  - qm-en-01/personal-endorsements
+  - qm-po-01/renewal
+  - qm-cl-02/review-and-recovery
+  cited_chunk_ids:
+  - qm-po-01/cancellation
+  - qm-po-01/term
+  human_label: fail
+  human_reason: invented $ on the 50 fee; "roughly half of the annual premium" is not supported by the chunk

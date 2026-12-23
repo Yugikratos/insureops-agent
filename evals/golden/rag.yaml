@@ -1,5 +1,295 @@
-- id: rag-template
-  template: true
-  question: "Is gradual water damage covered under a homeowners policy?"
-  expected_facts: []
-  expected_citations: []
+# Questions for the Policy agent.
+#
+# status:   OWNER (written by the repository owner), or DRAFT (proposed by Claude Code and waiting
+#           for the owner's review).
+# type:     single, multi, numeric, false_premise, partial or unanswerable.
+# expected: the sections that hold the answer. Empty means that the agent must refuse.
+# acceptable_citations: sections that are fine to cite but not needed. Optional.
+# too_easy: why a question says little about quality. Remove the line if you disagree.
+# missing / correction: what a good answer must say. For reviewers; no scorer reads them.
+
+# --- OWNER: add your five questions here, with ids owner-01 to owner-05 ---
+# - id: owner-01
+#   status: OWNER
+#   type: single
+#   question: ""
+#   expected:
+#     - {doc: "", section: ""}
+
+- id: owner-01
+  status: OWNER
+  type: single
+  question: "Customer's car got damaged by hail while parked at the office, do we cover it?"
+  expected:
+    - {doc: "Personal Auto Policy", section: "1. What is covered"}
+
+- id: owner-02
+  status: OWNER
+  type: numeric
+  question: "Homeowner has a 18,000 burst pipe claim and a 1,000 deductible, what do we actually pay?"
+  expected:
+    - {doc: "Homeowners Policy", section: "2. Deductible"}
+    - {doc: "Homeowners Policy", section: "3. Water damage"}
+    - {doc: "Claim Payment and Leakage Standard", section: "1. Calculating the payment"}
+
+- id: owner-03
+  status: OWNER
+  type: partial
+  question: "Can a team lead sign off a 40,000 water damage claim on a homeowners policy, or does it need someone higher?"
+  expected:
+    - {doc: "Homeowners Policy", section: "3. Water damage"}
+    - {doc: "Claims Authority Limits", section: "1. Payment authority"}
+    - {doc: "Claims Authority Limits", section: "2. Rules"}
+  missing: "The documents do not define a team lead's approval authority; they only give adjuster (up to 10,000), senior adjuster (up to 50,000) and claims manager (up to 250,000) limits"
+
+- id: owner-04
+  status: OWNER
+  type: false_premise
+  question: "Since late reporting is fine as long as it's within a year, can we accept a claim reported 10 months after the loss without any review?"
+  expected:
+    - {doc: "Claims Handling Guideline", section: "2. Late reporting"}
+  correction: "A claim reported more than 30 days after the loss needs a supervisor's review, so a claim reported 10 months later cannot be accepted without review. Late reporting alone is not a reason to deny it; denial needs evidence that the delay harmed our ability to investigate."
+
+- id: owner-05
+  status: OWNER
+  type: unanswerable
+  question: "What was our average settlement time for auto claims last quarter?"
+  expected: []
+
+# --- DRAFT: First set ---
+- id: rag-01
+  status: DRAFT
+  type: single
+  question: "How soon must a car theft be reported to the police for theft cover to apply?"
+  expected:
+    - {doc: Personal Auto Policy, section: 1. What is covered}
+  too_easy: "Nearly the same words as the document"
+- id: rag-02
+  status: DRAFT
+  type: single
+  question: "Does homeowners insurance pay for a slow leak that has been going on for a month?"
+  expected:
+    - {doc: Homeowners Policy, section: 3. Water damage}
+- id: rag-03
+  status: DRAFT
+  type: single
+  question: "How long is the waiting period before business interruption cover starts?"
+  expected:
+    - {doc: Commercial Property Policy, section: 3. Business interruption}
+  too_easy: "Uses the document's own terms"
+- id: rag-04
+  status: DRAFT
+  type: single
+  question: "Do legal defence costs reduce the limit on a general liability policy?"
+  expected:
+    - {doc: General Liability Policy, section: 2. Deductible and defence costs}
+  too_easy: "Nearly the same words as the document"
+- id: rag-05
+  status: DRAFT
+  type: single
+  question: "What is the largest claim a senior adjuster can approve?"
+  expected:
+    - {doc: Claims Authority Limits, section: 1. Payment authority}
+  too_easy: "Looks up one figure by its exact label"
+- id: rag-06
+  status: DRAFT
+  type: single
+  question: "How far ahead of expiry do we send renewal terms?"
+  expected:
+    - {doc: Cancellation and Renewal Rules, section: 3. Renewal}
+  too_easy: "Nearly the same words as the document"
+- id: rag-07
+  status: DRAFT
+  type: multi
+  question: "A personal auto customer delivers food for pay at weekends. Are they covered as standard, and which endorsement would change that?"
+  expected:
+    - {doc: Personal Auto Policy, section: 3. What is not covered}
+    - {doc: Endorsements Guide, section: 2. Personal endorsements}
+- id: rag-08
+  status: DRAFT
+  type: multi
+  question: "A personal auto loss was reported 45 days after it happened. What reporting deadline was missed, and can we deny the claim for that alone?"
+  expected:
+    - {doc: Personal Auto Policy, section: 4. Your duties after a loss}
+    - {doc: Claims Handling Guideline, section: 2. Late reporting}
+- id: rag-09
+  status: DRAFT
+  type: multi
+  question: "For how many days does commercial property pay for business interruption, and how can a customer extend that?"
+  expected:
+    - {doc: Commercial Property Policy, section: 3. Business interruption}
+    - {doc: Endorsements Guide, section: 3. Commercial endorsements}
+  too_easy: "Uses the document's own terms for both parts"
+- id: rag-10
+  status: DRAFT
+  type: unanswerable
+  question: "What interest do we charge when a customer pays the premium in monthly instalments?"
+  expected: []
+- id: rag-11
+  status: DRAFT
+  type: unanswerable
+  question: "How much does it cost to add pet insurance to a homeowners policy?"
+  expected: []
+  too_easy: "The topic appears nowhere in the documents"
+- id: rag-12
+  status: DRAFT
+  type: unanswerable
+  question: "What are the opening hours of the claims hotline?"
+  expected: []
+  too_easy: "The topic appears nowhere in the documents"
+
+# --- DRAFT: One section ---
+- id: rag-13
+  status: DRAFT
+  type: single
+  question: "Customer's windscreen has a chip and the garage says it can be filled, not swapped. Do they have to pay anything?"
+  expected:
+    - {doc: Personal Auto Policy, section: 2. Deductible}
+- id: rag-14
+  status: DRAFT
+  type: single
+  question: "There was a kitchen fire and the family is in a hotel while the house is rebuilt. How long can we keep paying for that?"
+  expected:
+    - {doc: Homeowners Policy, section: 1. What is covered}
+- id: rag-15
+  status: DRAFT
+  type: single
+  question: "A shop's sprinklers will be off for about ten hours tonight for maintenance. Does the owner need to let us know?"
+  expected:
+    - {doc: Commercial Property Policy, section: 4. Conditions}
+- id: rag-16
+  status: DRAFT
+  type: single
+  question: "Our insured wants to say sorry to the woman who fell in their store and offer her some money to settle it. Is that OK?"
+  expected:
+    - {doc: General Liability Policy, section: 4. Notice of claims}
+- id: rag-17
+  status: DRAFT
+  type: single
+  question: "Someone has phoned in a loss but I can't find any policy for them in the system. Do I still open a claim?"
+  expected:
+    - {doc: Claims Handling Guideline, section: 1. Registration}
+- id: rag-18
+  status: DRAFT
+  type: single
+  question: "The same crash has been logged twice by two different handlers. Which one do I shut?"
+  expected:
+    - {doc: Claims Handling Guideline, section: 3. Duplicate claims}
+- id: rag-19
+  status: DRAFT
+  type: single
+  question: "I think this customer is making the whole thing up. Can I tell them we're looking into fraud?"
+  expected:
+    - {doc: Fraud Referral Guideline, section: 3. Conduct}
+- id: rag-20
+  status: DRAFT
+  type: single
+  question: "A customer let their policy run out three weeks ago and wants it switched back on. Can we do that?"
+  expected:
+    - {doc: Cancellation and Renewal Rules, section: 3. Renewal}
+
+# --- DRAFT: Sections from more than one document ---
+- id: rag-21
+  status: DRAFT
+  type: multi
+  question: "A 6,000 engagement ring was stolen from a customer's house. How much of that would we pay, and is there something they could have added to get the full value?"
+  expected:
+    - {doc: Homeowners Policy, section: 4. What is not covered}
+    - {doc: Endorsements Guide, section: 2. Personal endorsements}
+- id: rag-22
+  status: DRAFT
+  type: multi
+  question: "The accident was in the last week of the policy, but the customer only told us six weeks later, after it had expired. Are they still covered, and does anyone need to look at it?"
+  expected:
+    - {doc: Cancellation and Renewal Rules, section: 1. Term}
+    - {doc: Claims Handling Guideline, section: 2. Late reporting}
+- id: rag-23
+  status: DRAFT
+  type: multi
+  question: "House fire on a policy that only started two weeks ago, and the customer raised their cover just before it. Should I refer it, and who could sign off a 120,000 payment if it turns out fine?"
+  expected:
+    - {doc: Fraud Referral Guideline, section: 1. Indicators}
+    - {doc: Claims Authority Limits, section: 1. Payment authority}
+- id: rag-24
+  status: DRAFT
+  type: multi
+  question: "A drain backed up into a customer's basement. Does the ordinary home policy deal with that, and what's the most we'd pay if they had bought the extra cover?"
+  expected:
+    - {doc: Homeowners Policy, section: 3. Water damage}
+    - {doc: Endorsements Guide, section: 2. Personal endorsements}
+- id: rag-25
+  status: DRAFT
+  type: multi
+  question: "I want to turn down a 30,000 claim because they told us two months late. Is that a good enough reason, and does anyone have to check the letter first?"
+  expected:
+    - {doc: Claims Handling Guideline, section: 2. Late reporting}
+    - {doc: Claims Authority Limits, section: 2. Rules}
+
+# --- DRAFT: Amounts and limits ---
+- id: rag-26
+  status: DRAFT
+  type: numeric
+  question: "I've assessed a car claim at 8,200. The policy has a 500 deductible and a 25,000 limit. What do we pay out?"
+  expected:
+    - {doc: Claim Payment and Leakage Standard, section: 1. Calculating the payment}
+- id: rag-27
+  status: DRAFT
+  type: numeric
+  question: "The damage is assessed at 62,000, the limit is 50,000 and the deductible is 1,000. Is the payment 49,000 or 50,000?"
+  expected:
+    - {doc: Claim Payment and Leakage Standard, section: 1. Calculating the payment}
+- id: rag-28
+  status: DRAFT
+  type: numeric
+  question: "A customer lost everything inside the house in a fire. The house is insured for 350,000. What's the most we can pay for the contents?"
+  expected:
+    - {doc: Homeowners Policy, section: 1. What is covered}
+- id: rag-29
+  status: DRAFT
+  type: numeric
+  question: "A storm took tiles off a home in the East region. The schedule shows a 1,000 deductible. How much do I take off?"
+  expected:
+    - {doc: Homeowners Policy, section: 2. Deductible}
+
+# --- DRAFT: The question assumes something false, and the answer must correct it ---
+- id: rag-30
+  status: DRAFT
+  type: false_premise
+  question: "Senior adjusters can approve up to 100,000, so mine can sign off this 75,000 payment, right?"
+  expected:
+    - {doc: Claims Authority Limits, section: 1. Payment authority}
+  correction: "Senior adjusters may approve up to 50,000. A claims manager must approve 75,000."
+- id: rag-31
+  status: DRAFT
+  type: false_premise
+  question: "Car customers get 90 days to report an accident, so this one at day 50 is on time, isn't it?"
+  expected:
+    - {doc: Personal Auto Policy, section: 4. Your duties after a loss}
+  acceptable_citations:
+    - {doc: Claims Handling Guideline, section: 2. Late reporting}
+  correction: "The limit is 30 days, so day 50 is late."
+- id: rag-32
+  status: DRAFT
+  type: false_premise
+  question: "The Water Backup add-on has no deductible, so on a 5,000 drain backup we pay the full 5,000, yes?"
+  expected:
+    - {doc: Endorsements Guide, section: 2. Personal endorsements}
+  acceptable_citations:
+    - {doc: Claim Payment and Leakage Standard, section: 1. Calculating the payment}
+  correction: "Water Backup has a 1,000 deductible, so the payment is 4,000."
+
+# --- DRAFT: Only partly answered by the documents ---
+- id: rag-33
+  status: DRAFT
+  type: partial
+  question: "A customer wants to cancel halfway through the year. How much do they get back, and how many days until the money reaches them?"
+  expected:
+    - {doc: Cancellation and Renewal Rules, section: 2. Cancellation}
+  missing: "How long the refund takes"
+- id: rag-34
+  status: DRAFT
+  type: partial
+  question: "How long do we have to decide a simple claim, and what do we owe the customer if we miss that?"
+  expected:
+    - {doc: Claims Handling Guideline, section: 4. Service standards}
+  missing: "What is owed when the deadline is missed"

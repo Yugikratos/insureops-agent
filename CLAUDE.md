@@ -28,7 +28,9 @@ The repository owner writes or reworks these three parts:
 
 1. Supervisor routing: `route` in `agent/supervisor.py`
 2. DataOps triage reasoning: `agent/agents/dataops.py`
-3. Evaluation design: cases, scorers and thresholds in `evals/`
+3. Evaluation design: cases, scorers and thresholds in `evals/`. The owner chose the
+   rag metrics. Questions marked DRAFT await the owner's review. Never write OWNER questions,
+   fill in `human_label`, or create `evals/thresholds.yaml`.
 
 Leave the `TODO(owner)` markers in place. Do not fill them in.
 
@@ -52,13 +54,20 @@ pip install -e ".[dev]"
 ruff check .; ruff format --check .; pytest
 databricks bundle validate
 databricks bundle deploy            # dev target
-databricks bundle run daily_batch   # generator, then pipeline
+databricks bundle run daily_batch   # next day's batch, then pipeline
+databricks bundle run policy_index  # chunk policy documents, then sync the AI Search index
+python evals/run_evals.py rag       # needs the agent and evals extras
 ```
 
 ## Conventions
 
 - Work on a branch and open a PR. Never push to `main`.
+- Commit only with `python scripts/commit.py -m "..."`, run with the `.venv` Python. Never use
+  `--no-verify`.
 - Data-quality rules live only in `pipeline/dq_rules.py`. Each issue the generator can inject must
   map to one rule in `ISSUE_TO_RULE`.
 - Expectations must return true or false, never null.
+- Search, index and experiment names live only in `config/rag.yml`.
+- Try prompt changes on questions outside `evals/golden/rag.yaml`. Use the golden set only to
+  measure, and never put its wording into a prompt.
 - The dev target prefixes schemas, so `insureops_bronze` deploys as `dev_insureops_bronze`.

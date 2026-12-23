@@ -1,12 +1,12 @@
 from dataclasses import fields
 
 import dq_rules
-from generator.config import IssueRates
+from generator.config import IssueLimits
 
 
 def test_every_injected_issue_has_a_claims_rule():
     claims_rules = dq_rules.CLAIMS_DROP | dq_rules.CLAIMS_WARN
-    assert set(dq_rules.ISSUE_TO_RULE) == {f.name for f in fields(IssueRates)}
+    assert set(dq_rules.ISSUE_TO_RULE) == {f.name for f in fields(IssueLimits)}
     assert set(dq_rules.ISSUE_TO_RULE.values()) == set(claims_rules)
 
 

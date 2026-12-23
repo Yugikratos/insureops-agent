@@ -1,0 +1,21 @@
+# The hooks use the tools in the active virtual environment, so versions match CI.
+# Commit with scripts/commit.py, or activate .venv before running `git commit`.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: python -m ruff check
+        language: system
+        types_or: [python, pyi]
+      - id: ruff-format
+        name: ruff format
+        entry: python -m ruff format
+        language: system
+        types_or: [python, pyi]
+      - id: pytest-fast
+        name: pytest (fast tests)
+        entry: python -m pytest -q
+        language: system
+        always_run: true
+        pass_filenames: false

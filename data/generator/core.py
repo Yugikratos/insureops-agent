@@ -7,13 +7,14 @@ regenerated on its own without storing state between runs.
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import date, timedelta
 from functools import lru_cache
+from itertools import islice
 
 from faker import Faker
 
-from generator.config import GeneratorConfig, IssueRates
+from generator.config import GeneratorConfig
 
 Row = dict[str, object]
 
@@ -153,6 +154,17 @@ class InsuranceGenerator:
             return round(entitled * rng.uniform(1.05, 1.30), 2)
         return entitled
 
+    def issue_counts(self, day: date) -> dict[str, int]:
+        """Draw the day's count for each issue, between 0 and its limit.
+
+        Each issue has its own random stream, so changing one limit leaves the
+        other counts as they were.
+        """
+        return {
+            issue: self._rng(f"count:{issue}", day).randint(0, limit)
+            for issue, limit in asdict(self.config.issues).items()
+        }
+
     def claims(self, day: date) -> ClaimsBatch:
         rng = self._rng("claims", day)
         rows: list[Row] = []
@@ -179,11 +191,13 @@ class InsuranceGenerator:
                     "adjuster_id": f"ADJ-{rng.randint(1, 40):03d}",
                 }
             )
-        return inject_issues(rows, self.config.issues, self._rng("issues", day), day)
+        return inject_issues(rows, self.issue_counts(day), self._rng("issues", day), day)
 
 
-def inject_issues(rows: list[Row], rates: IssueRates, rng: random.Random, day: date) -> ClaimsBatch:
-    """Corrupt a share of claims. Each source row receives at most one issue."""
+def inject_issues(
+    rows: list[Row], counts: dict[str, int], rng: random.Random, day: date
+) -> ClaimsBatch:
+    """Corrupt the given number of claims. Each source row receives at most one issue."""
     rows = [dict(r) for r in rows]
     order = list(range(len(rows)))
     rng.shuffle(order)
@@ -191,8 +205,7 @@ def inject_issues(rows: list[Row], rates: IssueRates, rng: random.Random, day: d
     injected: dict[str, int] = {}
 
     def take(issue: str) -> list[Row]:
-        wanted = round(getattr(rates, issue) * len(order))
-        picked = [rows[i] for _, i in zip(range(wanted), remaining, strict=False)]
+        picked = [rows[i] for i in islice(remaining, counts.get(issue, 0))]
         injected[issue] = len(picked)
         return picked
 

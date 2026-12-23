@@ -1,0 +1,21 @@
+# Policy search settings. This file is the only place these names are set: the bundle
+# includes it as variables, and agent/settings.py reads the same defaults.
+variables:
+  search_endpoint:
+    description: AI Search endpoint. Free Edition allows one.
+    default: insureops-dev-search
+  policy_chunks_table:
+    description: Delta table with one row per policy section
+    default: workspace.dev_insureops_ops.policy_chunks
+  policy_index:
+    description: Delta Sync index built from the chunks table
+    default: workspace.dev_insureops_ops.policy_chunks_index
+  embedding_model:
+    description: Serving endpoint used by Databricks-managed embeddings
+    default: databricks-gte-large-en
+  search_query_type:
+    description: HYBRID (vectors and keywords) or ANN (vectors only)
+    default: HYBRID
+  mlflow_experiment:
+    description: Workspace path of the MLflow experiment for traces and evals
+    default: /Shared/insureops-dev-policy-agent

@@ -18,6 +18,12 @@ def test_provider_switch(env, provider):
     assert LLMSettings.from_env(env).provider == provider
 
 
+def test_search_and_answer_models_are_set_separately():
+    models = {"databricks": "small", "claude": "other"}
+    assert LLMSettings.from_env({}, models).model == "small"
+    assert LLMSettings.from_env({"LLM_PROVIDER": "claude"}, models).model == "other"
+
+
 def test_unknown_provider_is_rejected():
     with pytest.raises(ValueError, match="LLM_PROVIDER"):
         LLMSettings.from_env({"LLM_PROVIDER": "other"})

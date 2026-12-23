@@ -34,3 +34,19 @@ An endpoint's `READY` state is not proof that it works: the deprecated model als
 No Claude model is served in this workspace, so `LLM_PROVIDER=claude` needs an Anthropic
 API key. Free Edition also limits outbound internet access to trusted domains, so check that
 the Claude API can be reached from a Databricks App before relying on it there.
+
+## AI Search (phase 2)
+
+| Check | Result |
+|---|---|
+| Endpoint | One standard endpoint, created by the bundle. Free Edition allows no more |
+| Index | Delta Sync, triggered, 41 chunks, embedded by `databricks-gte-large-en` |
+| Hybrid search | Supported, and used by default. Vector-only search also works |
+| First build | About 20 minutes, mostly waiting for the new endpoint's compute |
+| Later syncs | A few minutes, even with no changes, because each one starts pipeline compute |
+
+No Free Edition limit blocked this phase. The single endpoint is now in use, so any later index has
+to share it.
+
+Hybrid scores are rank-based: the best match scored 1.0 in both test queries. They cannot be used to
+tell a good match from a poor one, so refusal is decided by the model and not by a score cut-off.
