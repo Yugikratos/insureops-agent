@@ -1,7 +1,8 @@
 """Compare the faithfulness judge with human labels in judges/calibration.yaml.
 
-Label an answer `faithful` if the listed chunks support everything it says about the policy, and
-`unfaithful` if they do not. The judge counts as faithful only when it supports every claim.
+Label an answer `pass` if the listed chunks support everything it says about the policy, and
+`fail` if they do not. The judge counts as a pass only when it supports every claim.
+Label with: python scripts/label_calibration.py
 
 Example: python evals/judge_agreement.py
 """
@@ -16,7 +17,7 @@ import yaml
 from scorers import JUDGE_MODEL, JUDGES, describe, judge_faithfulness
 from tools.search_policies import PolicyChunk
 
-LABELS = ("faithful", "unfaithful")
+LABELS = ("pass", "fail")
 ROOT = Path(__file__).parents[1]
 
 
@@ -51,7 +52,7 @@ def compare(items: list[dict], judge=judge_faithfulness) -> list[dict]:
             raise ValueError(f"{item['id']}: human_label must be one of {', '.join(LABELS)}")
         claims = judge(item["question"], item["answer"], [chunks[i] for i in item["chunk_ids"]])
         unsupported = [describe(c) for c in claims if not c.supported]
-        label = "unfaithful" if unsupported else "faithful"
+        label = "fail" if unsupported else "pass"
         results.append({**item, "judge_label": label, "unsupported": unsupported})
     return results
 

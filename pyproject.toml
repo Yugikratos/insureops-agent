@@ -40,7 +40,7 @@ packages = ["agent", "agent.agents", "tools"]
 testpaths = ["tests"]
 addopts = "-m 'not slow'"
 markers = ["slow: calls a model on Databricks. Run with: pytest -m slow"]
-pythonpath = [".", "data", "pipeline", "rag", "evals"]
+pythonpath = [".", "data", "pipeline", "rag", "evals", "scripts"]
 
 [tool.ruff]
 line-length = 100

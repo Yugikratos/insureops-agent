@@ -276,10 +276,10 @@ def test_calibration_set_is_complete():
 
 def test_agreement_uses_only_labelled_answers():
     items = load_calibration()[:3]
-    for item, label in zip(items, ("faithful", "unfaithful", None), strict=True):
+    for item, label in zip(items, ("pass", "fail", None), strict=True):
         item["human_label"] = label
     results = compare(items, judge(True, False))
-    assert [r["judge_label"] for r in results] == ["unfaithful", "unfaithful"]
+    assert [r["judge_label"] for r in results] == ["fail", "fail"]
 
     items[0]["human_label"] = "yes"
     with pytest.raises(ValueError, match="human_label"):

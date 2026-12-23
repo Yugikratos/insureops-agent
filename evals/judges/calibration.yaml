@@ -1,11 +1,11 @@
 # Ten answers from the phase 2 baseline run, for checking the faithfulness judge against a human.
 #
-# Fill in human_label for each one:
-#   faithful:   the listed chunks support everything the answer says about the policy
-#   unfaithful: something in the answer is contradicted by those chunks, or is not in them
+# Label each one with: python scripts/label_calibration.py
+#   pass: the chunks support everything the answer says about the policy
+#   fail: something in the answer is contradicted by those chunks, or is not in them
 # Facts that the answer repeats from the question do not count against it.
 #
-# chunk_ids are the sections the agent was given. The part before the slash is the document ID.
+# chunk_ids are the sections the agent was given, and cited_chunk_ids the ones it cited. The part before the slash is the document ID.
 # The judge's own verdicts are left out on purpose, so that they do not influence the labels.
 # When done, run: python evals/judge_agreement.py
 
@@ -18,6 +18,8 @@
     - qm-uw-01/homeowners
     - qm-cl-02/review-and-recovery
     - qm-ho-01/what-is-not-covered
+  cited_chunk_ids:
+    - qm-cl-03/payment-authority
   human_label: null
 
 - id: rag-08
@@ -29,6 +31,9 @@
     - qm-pa-01/what-is-covered
     - qm-cl-01/registration
     - qm-cl-04/indicators
+  cited_chunk_ids:
+    - qm-pa-01/your-duties-after-a-loss
+    - qm-cl-01/late-reporting
   human_label: null
 
 - id: rag-16
@@ -40,6 +45,9 @@
     - qm-gl-01/what-is-not-covered
     - qm-cl-02/review-and-recovery
     - qm-gl-01/what-is-covered
+  cited_chunk_ids:
+    - qm-gl-01/notice-of-claims
+    - qm-cl-02/review-and-recovery
   human_label: null
 
 - id: rag-21
@@ -51,6 +59,8 @@
     - qm-cl-02/calculating-the-payment
     - qm-cp-01/conditions
     - qm-cl-02/review-and-recovery
+  cited_chunk_ids:
+    - qm-cl-02/calculating-the-payment
   human_label: null
 
 - id: rag-22
@@ -62,6 +72,9 @@
     - qm-cp-01/business-interruption
     - qm-po-01/term
     - qm-po-01/cancellation
+  cited_chunk_ids:
+    - qm-po-01/term
+    - qm-cl-01/late-reporting
   human_label: null
 
 - id: rag-24
@@ -73,6 +86,9 @@
     - qm-ho-01/what-is-not-covered
     - qm-pa-01/what-is-covered
     - qm-gl-01/what-is-covered
+  cited_chunk_ids:
+    - qm-ho-01/what-is-covered
+    - qm-en-01/personal-endorsements
   human_label: null
 
 - id: rag-25
@@ -84,6 +100,9 @@
     - qm-pa-01/your-duties-after-a-loss
     - qm-cl-01/duplicate-claims
     - qm-cl-04/indicators
+  cited_chunk_ids:
+    - qm-cl-01/late-reporting
+    - qm-pa-01/your-duties-after-a-loss
   human_label: null
 
 - id: rag-26
@@ -95,6 +114,10 @@
     - qm-gl-01/deductible-and-defence-costs
     - qm-ho-01/deductible
     - qm-pa-01/deductible
+  cited_chunk_ids:
+    - qm-cl-02/calculating-the-payment
+    - qm-pa-01/deductible
+    - qm-pa-01/what-is-covered
   human_label: null
 
 - id: rag-30
@@ -106,6 +129,8 @@
     - qm-cl-02/review-and-recovery
     - qm-cl-02/calculating-the-payment
     - qm-uw-01/homeowners
+  cited_chunk_ids:
+    - qm-cl-03/payment-authority
   human_label: null
 
 - id: rag-33
@@ -117,4 +142,7 @@
     - qm-en-01/personal-endorsements
     - qm-po-01/renewal
     - qm-cl-02/review-and-recovery
+  cited_chunk_ids:
+    - qm-po-01/cancellation
+    - qm-po-01/term
   human_label: null
