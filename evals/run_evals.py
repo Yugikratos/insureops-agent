@@ -61,6 +61,7 @@ def log_trace_scores(row: dict) -> None:
                 value=value,
                 source=judge if metric in JUDGED_METRICS else code,
                 rationale=row["reasons"].get(metric),
+                metadata=row["details"].get(metric),
             )
             with_retry(feedback)
 
@@ -135,7 +136,8 @@ def run_rag(status: str | None = None) -> dict:
         for case in cases:
             result, chunks = policy.answer_with_context(case["question"])
             trace_id = mlflow.get_last_active_trace_id()
-            scores, reasons = score_case(case, result, chunks)
+            details: dict = {}
+            scores, reasons = score_case(case, result, chunks, details=details)
             rows.append(
                 {
                     "id": case["id"],
@@ -146,6 +148,7 @@ def run_rag(status: str | None = None) -> dict:
                     "retrieved": [c.chunk_id for c in chunks],
                     "scores": scores,
                     "reasons": reasons,
+                    "details": details,
                     "trace_id": trace_id,
                 }
             )

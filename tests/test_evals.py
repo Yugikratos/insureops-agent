@@ -4,7 +4,7 @@ import pytest
 
 from agent.agents.policy import Citation, PolicyAnswer, RetrievalSignal
 from chunking import chunk_folder
-from grounded_numbers import has_figures, ungrounded_figures
+from grounded_numbers import calculations, has_figures, ungrounded_figures
 from judge_agreement import compare, load_calibration, load_chunks
 from run_evals import load_cases, with_retry
 from scorers import (
@@ -51,7 +51,14 @@ def answer(*cited: str, text: str = "Yes.", missing: tuple = ()) -> PolicyAnswer
 
 def judge(*supported: bool):
     claims = [
-        CheckedClaim(claim=f"c{n}", reason="r", quote="q" if s else "", supported=s)
+        CheckedClaim(
+            claim=f"c{n}",
+            reason="r",
+            quote="q" if s else "",
+            quote_found=s,
+            figures_missing=[],
+            supported=s,
+        )
         for n, s in enumerate(supported)
     ]
     return lambda question, text, chunks: claims
@@ -256,13 +263,63 @@ def test_question_numbers_and_shown_arithmetic_from_one_chunk_pass(text):
         ("The most for contents is 175,000.", ["number 175000"]),
         ("50% of the 350,000 limit is 175,001.", ["number 175001"]),
         ("350,000 + 10,000 = 360,000.", ["number 360000"]),
-        ("8,200 - 1,000 = 7,200.", ["number 7200"]),
+        ("8,300 - 1,000 = 7,300.", ["number 7300", "number 8300"]),
+        ("10,000 - 1,000 = 9,000.", ["number 9000"]),
         ("50% of $350,000 is $175,000.", ["currency USD"]),
         ("Within 50 weeks.", ["unit week"]),
     ],
 )
 def test_other_arithmetic_is_not_accepted(text, missing):
     assert ungrounded_figures(text, CITED, "It was $8,200, 45 weeks ago.") == missing
+
+
+def test_calculation_operands_from_the_question_are_tagged():
+    question = "The loss is 8,200 and the deductible is 1,000."
+    text = "8,200 - 1,000 = 7,200, then 50% of 350,000 is 175,000."
+    assert ungrounded_figures(text, CITED, question) == []
+    found = calculations(text, CITED, question)
+    assert [c["result"] for c in found] == ["7200", "175000"]
+    assert found[0]["operands"] == [
+        {"value": "8,200", "source": "question"},
+        {"value": "1,000", "source": "question"},
+    ]
+    assert {o["source"] for o in found[1]["operands"]} == {"cited chunk"}
+
+
+def test_a_question_operand_must_be_written_as_in_the_question():
+    text = "8200 - 1,000 = 7,200."
+    assert ungrounded_figures(text, CITED, "It was 8,200.") == ["number 7200"]
+    assert ungrounded_figures(text, CITED, "It was 8200.") == []
+
+
+def test_score_case_records_calculations_for_the_trace():
+    details = {}
+    chunks = [chunk("A", "Its deductible is 1,000.")]
+    result = answer("A", text="5,000 minus 1,000 = 4,000.")
+    scores, _ = score_case(
+        case("A") | {"question": "A 5,000 loss?"}, result, chunks, judge(True), details=details
+    )
+    assert scores["grounded_numbers"] == 1
+    (calculation,) = details["grounded_numbers"]["calculations"]
+    assert calculation["operands"][0] == {"value": "5,000", "source": "question"}
+
+
+RULE = "Senior adjusters may approve up to 50,000."
+
+
+@pytest.mark.parametrize(
+    ("claim", "quote", "supported", "missing"),
+    [
+        (RULE, RULE, True, []),
+        (RULE.replace("50,000", "$50,000"), RULE, False, ["currency USD"]),
+        (RULE.replace("50,000", "60,000"), RULE, False, ["number 60000"]),
+        (RULE, "Not in any chunk.", False, []),
+    ],
+)
+def test_a_claim_needs_its_figures_in_its_quote(claim, quote, supported, missing):
+    chunks = [chunk("A", "**1.2** Senior adjusters may approve up to 50,000.")]
+    (checked,) = check_quotes([Claim(claim=claim, reason="r", quote=quote)], chunks)
+    assert (checked.supported, checked.figures_missing) == (supported, missing)
 
 
 def test_calibration_set_is_complete():

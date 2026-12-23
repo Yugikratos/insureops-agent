@@ -11,7 +11,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from agent.agents.policy import PolicyAnswer
-from grounded_numbers import has_figures, ungrounded_figures
+from grounded_numbers import calculations, figures, has_figures, ungrounded_figures
 from tools.search_policies import PolicyChunk
 
 # Not the agent's model, so that the judge does not share its blind spots.
@@ -44,6 +44,8 @@ class Claims(BaseModel):
 
 
 class CheckedClaim(Claim):
+    quote_found: bool
+    figures_missing: list[str]
     supported: bool
 
 
@@ -71,7 +73,12 @@ def names(sections: set[Section]) -> str:
 
 
 def describe(claim: CheckedClaim) -> str:
-    problem = f"quote not found: {claim.quote!r}" if claim.quote.strip() else "no quote"
+    if claim.figures_missing:
+        problem = f"quote lacks {', '.join(claim.figures_missing)}"
+    elif claim.quote.strip():
+        problem = f"quote not found: {claim.quote!r}"
+    else:
+        problem = "no quote"
     return f"{claim.claim} ({problem}. {claim.reason})"
 
 
@@ -90,13 +97,35 @@ def _ask_judge(schema: type[BaseModel], prompt: str):
     return judge.with_retry(stop_after_attempt=3).invoke(prompt)
 
 
+def figures_not_in_quote(claim: str, quote: str) -> list[str]:
+    """Numbers and currencies in the claim that its quote does not contain."""
+    stated, quoted = figures(claim, is_source=False), figures(quote, is_source=True)
+    return [
+        f"{kind} {v}"
+        for kind in ("number", "currency")
+        for v in sorted(stated[kind] - quoted[kind])
+    ]
+
+
 def check_quotes(claims: list[Claim], chunks: list[PolicyChunk]) -> list[CheckedClaim]:
-    """Mark a claim as supported only if its quote is an exact part of a retrieved chunk."""
+    """Mark a claim as supported only if code confirms the judge's quote.
+
+    The quote must be an exact part of a retrieved chunk, and every number and currency in the
+    claim must appear in the quote. The second check catches "$50,000" proved by "50,000".
+    """
     checked = []
     for claim in claims:
         quote = claim.quote.strip()
         found = bool(quote) and any(quote in c.content for c in chunks)
-        checked.append(CheckedClaim(**claim.model_dump(), supported=found))
+        missing = figures_not_in_quote(claim.claim, quote) if found else []
+        checked.append(
+            CheckedClaim(
+                **claim.model_dump(),
+                quote_found=found,
+                figures_missing=missing,
+                supported=found and not missing,
+            )
+        )
     return checked
 
 
@@ -124,8 +153,12 @@ def score_case(
     chunks: list[PolicyChunk],
     judge=judge_faithfulness,
     premise_judge=judge_premise,
+    details: dict | None = None,
 ) -> tuple[dict[str, float | None], dict[str, str]]:
-    """Return every metric for one question, and the reason for each score below 1."""
+    """Return every metric for one question, and the reason for each score below 1.
+
+    If ``details`` is given, it receives extra facts per metric for the trace.
+    """
     question = case["question"]
     expected = expected_sections(case)
     cited = {(c.doc, c.section) for c in result.citations}
@@ -188,6 +221,10 @@ def score_case(
             cited_ids = {c.chunk_id for c in result.citations}
             texts = [c.content for c in chunks if c.chunk_id in cited_ids]
             wrong = ungrounded_figures(result.answer, texts, question)
+            if details is not None:
+                details["grounded_numbers"] = {
+                    "calculations": calculations(result.answer, texts, question)
+                }
             record("grounded_numbers", not wrong, f"not grounded: {', '.join(wrong)}")
     return scores, reasons
 

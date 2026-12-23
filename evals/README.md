@@ -36,8 +36,12 @@ A metric is averaged only over the questions it applies to.
 the agent's model, so it should not share the agent's blind spots.
 
 For `faithfulness`, the judge splits the answer into atomic claims and gives a verbatim quote for each
-one, or no quote. Code then checks that the quote is an exact part of a retrieved chunk. A claim
-without a matching quote is unsupported. The score is supported claims divided by all claims.
+one, or no quote. Code then checks two things: that the quote is an exact part of a retrieved chunk,
+and that every number and currency symbol in the claim also appears in the quote. A claim passes
+only if both hold. The score is supported claims divided by all claims.
+
+The figure check is strict, so a right claim with a calculated amount, or an amount from the
+question, also fails.
 
 For `premise_correction`, the judge compares the answer with the `correction` in the golden set.
 
@@ -59,10 +63,10 @@ wrong. The test fails if the judge scores any of them above 0.5:
 pytest -m slow
 ```
 
-It calls the judge model, so normal test runs leave it out. The "Judge controls" workflow runs it
-nightly or by hand. That needs the workflow on `main`, three repository secrets (`DATABRICKS_HOST`,
-`DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET`) and the variable `DATABRICKS_TESTS_ENABLED` set to
-`true`.
+It calls the judge model, so normal test runs leave it out.
+
+**Future work:** run these tests on a schedule in GitHub Actions. That needs Databricks credentials
+stored as repository secrets, and has been left for later.
 
 ### Checking the judge against a human
 
@@ -82,11 +86,12 @@ It is plain code with no model. It compares numbers, currency symbols and names,
 a number. "Two years" matches "2 years", and "business days" does not match "days".
 
 A number also passes if it is in the question, or if the answer shows the calculation, as in "50% of
-350,000 is 175,000", and both operands are in the same cited chunk. Currencies and units must always
+350,000 is 175,000". Each operand must appear word for word in the question, or be in a cited
+chunk, and operands from chunks must all be in the same one. The trace records which operands came
+from the question. Currencies and units must always
 be in the cited chunks.
 
-This is strict on purpose, so some right answers fail: a result given without its calculation, and a
-calculation that uses an amount from the question.
+This is strict on purpose, so a right answer fails if it gives a result without its calculation.
 
 The check knows clause references such as "QM-CL-01 2.1" and "section 2.1", but not a clause number
 written after a chunk ID, such as "qm-cl-01/late-reporting 2.1". Those fail even when they are real.

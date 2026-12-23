@@ -5,7 +5,8 @@ count as numbers, so "two years" matches "2 years". "One" is skipped because it 
 figure. "Business days" and "days" are different units.
 
 A number also passes if the question gives it, or if the answer shows how it was calculated, as in
-"50% of 350,000 is 175,000", and both operands are in the same cited chunk. Currencies and units
+"50% of 350,000 is 175,000". Each operand must appear word for word in the question, or be in a
+cited chunk, and operands from chunks must all be in the same one. Currencies and units
 must be in the cited chunks: the question and arithmetic do not excuse them.
 """
 
@@ -111,24 +112,51 @@ def figures(text: str, *, is_source: bool) -> dict[str, set[str]]:
     }
 
 
-def shown_results(answer: str, cited: list[str]) -> set[Fraction]:
-    """Results of the calculations written in the answer whose operands share a cited chunk."""
+def _in_question(raw: str, question: str) -> bool:
+    return re.search(rf"(?<![\d,.]){re.escape(raw)}(?![\d]|[,.]\d)", question) is not None
+
+
+def _result(a: Fraction, op: str, b: Fraction, percent: bool) -> Fraction | None:
+    if op in ADD:
+        return a + b
+    if op in SUBTRACT:
+        return a - b
+    if op not in DIVIDE:
+        return a * b / 100 if percent else a * b
+    return a / b if b else None
+
+
+def calculations(answer: str, cited: list[str], question: str = "") -> list[dict]:
+    """The calculations written in the answer whose operands are accounted for.
+
+    Each operand is tagged with where it came from: the question, or a cited chunk.
+    """
     chunk_numbers = [figures(text, is_source=True)["number"] for text in cited]
-    results = set()
+    question = _clean(question)
+    found = []
     for match in CALCULATION.finditer(re.sub(r"[$€£₹¥]", "", _clean(answer))):
-        operands = {_number(match["a"]), _number(match["b"])}
-        if not any(operands <= numbers for numbers in chunk_numbers):
+        raw = [match["a"].rstrip(","), match["b"].rstrip(",")]
+        sources = ["question" if _in_question(r, question) else "cited chunk" for r in raw]
+        from_chunks = {_number(r) for r, s in zip(raw, sources, strict=True) if s == "cited chunk"}
+        if from_chunks and not any(from_chunks <= numbers for numbers in chunk_numbers):
             continue
-        a, b, op = Fraction(_number(match["a"])), Fraction(_number(match["b"])), match["op"]
-        if op in ADD:
-            results.add(a + b)
-        elif op in SUBTRACT:
-            results.add(a - b)
-        elif op not in DIVIDE:
-            results.add(a * b / 100 if match["percent"] else a * b)
-        elif b:
-            results.add(a / b)
-    return results
+        a, b = (Fraction(_number(r)) for r in raw)
+        result = _result(a, match["op"], b, bool(match["percent"]))
+        if result is not None:
+            found.append(
+                {
+                    "expression": f"{raw[0]}{match['percent'] or ''} {match['op']} {raw[1]}",
+                    "result": f"{Decimal(result.numerator) / Decimal(result.denominator):f}",
+                    "operands": [
+                        {"value": r, "source": s} for r, s in zip(raw, sources, strict=True)
+                    ],
+                }
+            )
+    return found
+
+
+def shown_results(answer: str, cited: list[str], question: str = "") -> set[Fraction]:
+    return {Fraction(c["result"]) for c in calculations(answer, cited, question)}
 
 
 def ungrounded_figures(answer: str, cited: list[str], question: str = "") -> list[str]:
@@ -136,7 +164,7 @@ def ungrounded_figures(answer: str, cited: list[str], question: str = "") -> lis
     claimed = figures(answer, is_source=False)
     source = figures("\n\n".join(cited), is_source=True)
     source["number"] |= figures(question, is_source=False)["number"]
-    calculated = shown_results(answer, cited)
+    calculated = shown_results(answer, cited, question)
     claimed["number"] = {n for n in claimed["number"] if Fraction(n) not in calculated}
     return [
         f"{kind} {v}" for kind, values in claimed.items() for v in sorted(values - source[kind])
