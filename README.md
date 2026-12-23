@@ -117,6 +117,57 @@ The Policy agent answers from twelve policy documents, or refuses.
 Each step is traced in MLflow with its chunk IDs. Index and endpoint names are set in
 [config/rag.yml](config/rag.yml).
 
+## Evaluation
+
+The Policy agent is scored on 34 draft questions written by Claude Code and five questions written
+by the repository owner. The owner's questions are a fairer test, because the system was not
+tuned on them. Details are in [evals/README.md](evals/README.md).
+
+| Metric | Drafts (34) | Owner (5) | CI gate minimum |
+|---|---|---|---|
+| `retrieval_hit_at_5` | 0.97 | 1.00 | 0.93 |
+| `citation_precision` | 0.98 | 0.88 | 0.95 |
+| `citation_recall` | 0.98 | 0.75 | 0.95 |
+| `faithfulness` | 0.85 | 0.88 | report only |
+| `grounded_numbers` | 0.88 | 1.00 | 0.83 |
+| `refusal_accuracy` | 1.00 | 1.00 | 0.97 |
+| `partial_answer_accuracy` | 1.00 | 1.00 | report only |
+| `premise_correction` | 1.00 | 1.00 | report only |
+| `missing_info_flagged` | 0.97 | 1.00 | 0.93 |
+
+Each metric covers only the questions it applies to, so the counts differ. The CI gate checks the
+draft results recorded in [evals/results/](evals/results/), because CI cannot call Databricks.
+
+**Faithfulness is report only.** The judge model agreed with the owner's labels on 7 of 10 answers.
+In all three disagreements it passed an answer that the owner failed, so it is too lenient on
+invented details. On nine answers known to be wrong, it scored six at 0.5 or less.
+
+**Retrieval** (share of answerable draft questions where every needed section was found):
+
+| Change | Hit rate |
+|---|---|
+| Hybrid search, top 5 | 0.81 |
+| a. Title and section path on one line in each chunk | 0.81 |
+| b. Rewrite the question into policy terms before searching | 0.90 |
+| c. Retrieve 10, rerank to 5 | 0.97 |
+
+**Latency** per question, including the answer:
+
+| | Before | After |
+|---|---|---|
+| p50 | 19.2 s | 5.4 s |
+| p95 | 28.8 s | 7.0 s |
+
+Most of the gain came from reusing model clients instead of logging in again on every call. A
+smaller model, Gemma 3 12B, now rewrites and reranks, and the main model takes over if it fails.
+
+**Known limitations** (phase 4 work):
+
+- **Under-citing on multi-document answers.** The agent often answers correctly but cites only one
+  of the sections it needed. Citation recall on the owner's questions is 0.75.
+- **Judge leniency.** The faithfulness judge passes some answers that add details the sources do not
+  contain.
+
 ## Run it
 
 You need Python 3.11 or later, the Databricks CLI and a Databricks workspace with Unity Catalog.
