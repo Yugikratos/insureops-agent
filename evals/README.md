@@ -71,7 +71,7 @@ stored as repository secrets, and has been left for later.
 ### Checking the judge against a human
 
 [judges/calibration.yaml](judges/calibration.yaml) holds ten answers from the first 34-question run.
-Fill in each `human_label`, then run:
+Label each answer with `python scripts/label_calibration.py`, then run:
 
 ```powershell
 python evals/judge_agreement.py
@@ -116,7 +116,13 @@ python evals/run_evals.py rag --retrieval-only --label my-change
 
 This runs only the search steps and reports `retrieval_hit_at_5`.
 
+## Owner questions
+
+Add them with `python scripts/add_owner_questions.py`, and score only them with
+`python evals/run_evals.py rag --status OWNER`.
+
 ## Thresholds
 
 None are set, and the CI eval gate is off. The repository owner will add them in
-`evals/thresholds.yaml`.
+`evals/thresholds.yaml`. A proposal based on the draft baseline is in
+[thresholds.proposed.yaml](thresholds.proposed.yaml); nothing reads it.
