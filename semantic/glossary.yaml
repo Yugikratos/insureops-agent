@@ -16,10 +16,13 @@
   definition: Money paid above what the policy entitled the claimant to. The entitlement is the assessed loss less the deductible, capped at the coverage limit, and zero for a denied claim.
   metric_view: leakage_metrics
   synonyms: [leakage, overpay, overpaying, overpayment, overpayments, overpaid]
-- term: loss ratio
-  definition: Paid claims divided by written premium, by region and product over all data so far. Not an earned-premium loss ratio.
+- term: paid loss ratio (written premium basis)
+  definition: >-
+    Claims paid so far divided by all premium written, by region and product. It differs from an
+    incurred/earned loss ratio, which also counts money set aside for claims that are still open,
+    and counts only the premium for cover already provided. The two can be far apart.
   metric_view: loss_ratio_metrics
-  synonyms: [claims ratio, paid loss ratio]
+  synonyms: [loss ratio, loss ratios, paid loss ratio, claims ratio]
 - term: written premium
   definition: Annual premium of every policy written, including cancelled policies.
   metric_view: loss_ratio_metrics

@@ -82,6 +82,17 @@ def test_gives_up_after_the_second_error(ask):
     assert len(prompts) == 2
 
 
+def test_cut_off_results_say_so(ask):
+    reply, _ = ask([plan()], [RESULT.model_copy(update={"truncated": True})])
+    assert reply["assumptions"] == [analyst.CUT_OFF]
+
+
+def test_refusal_drops_terms_that_are_not_in_the_glossary(ask):
+    used = ["made up", "paid amount"]
+    reply, _ = ask([plan(refused=True, reason="R.", sql="", definitions_used=used)], [])
+    assert reply["definitions_used"] == ["paid amount"]
+
+
 def test_refusal_says_what_is_missing_and_runs_nothing(ask):
     reply, _ = ask([plan(refused=True, reason="No settlement dates.", sql="")], [])
     assert reply["refused"] and "No settlement dates." in reply["answer"]

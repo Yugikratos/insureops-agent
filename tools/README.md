@@ -32,8 +32,10 @@ A Unity Catalog SQL function cannot run a query passed in as text, so this is a 
 5. Runs the query through the SQL Statement Execution API, as an identity whose only data
    permission is `SELECT` on the gold schema.
 
-The parser gives clear errors early. The grants are the real safeguard: they still hold if a
-query gets past the parser.
+The parser gives clear errors early. For tables, the grants are the real safeguard: they still hold
+if a query gets past the parser. Grants on tables do not cover functions. The identity can run
+`system.ai.python_exec`, a sandboxed Python runner that Databricks opens to every account user, so
+the parser allows built-in functions only.
 
 It also blocks functions that read files, call services or read secrets, and the pipeline's
 internal `__` tables. Metric views live in the gold schema, so they are allowed.

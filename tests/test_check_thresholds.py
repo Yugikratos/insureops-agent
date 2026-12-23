@@ -35,7 +35,8 @@ def test_exit_code(tmp_path, mean, code):
 
 def test_committed_thresholds_match_the_proposal():
     proposed = yaml.safe_load((THRESHOLDS.parent / "thresholds.proposed.yaml").read_text())
-    assert yaml.safe_load(THRESHOLDS.read_text()) == proposed
+    # The proposal may also hold suites that the owner has not approved yet.
+    assert yaml.safe_load(THRESHOLDS.read_text())["rag"] == proposed["rag"]
     assert {m for m, r in proposed["rag"].items() if not r["gate"]} == {
         "faithfulness",
         "partial_answer_accuracy",

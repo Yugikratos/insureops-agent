@@ -1,7 +1,8 @@
 version: 1.1
 comment: >-
-  Paid loss ratio on written premium, by region and product, over all data so far. It is not
-  an earned-premium loss ratio, and it has no time dimension.
+  Paid loss ratio (written premium basis), by region and product, over all data so far. It is
+  not an incurred/earned loss ratio: that also counts money set aside for open claims, and only
+  the premium for cover already provided. It has no time dimension.
 source: "{gold}.loss_ratio_inputs"
 dimensions:
   - name: region
@@ -14,7 +15,7 @@ measures:
   - name: loss_ratio
     expr: SUM(paid_amount) / SUM(written_premium)
     comment: >-
-      Paid claims divided by written premium. 0.6 means 60 paid for every 100 of premium written.
+      Paid loss ratio (written premium basis): claims paid divided by premium written. 0.6 means 60 paid for every 100 of premium written.
       Claims whose claimed amount failed validation are left out.
   - name: written_premium
     expr: SUM(written_premium)

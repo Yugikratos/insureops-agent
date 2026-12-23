@@ -18,6 +18,7 @@ from tools.sql_catalog import (
 )
 
 REFUSAL = "I can't answer that from the claims data."
+CUT_OFF = "The result was cut off, so there may be more rows than these."
 
 SQL_PROMPT = """\
 You write one Databricks SQL query that answers a question from insurance staff. You can use only \
@@ -26,8 +27,9 @@ the metric views and tables listed below.
 Choose the data:
 - If a metric view has a measure for what is asked, query the metric view. Do not rebuild a \
 measure from table columns, because the measure holds the agreed business definition.
-- MEASURE(name) is already an aggregate, like SUM. Select it directly from the metric view, and \
-GROUP BY every dimension you select. Never put it inside SUM or another aggregate. The pattern is: \
+- Always write a measure as MEASURE(name). It totals over every dimension you leave out, so select \
+only the dimensions the question asks for, and GROUP BY each one you select. Never put MEASURE \
+inside SUM or another aggregate. The pattern is: \
 SELECT dimension, MEASURE(measure) AS measure FROM view WHERE ... GROUP BY dimension
 - Use a plain table only when no metric view has what you need.
 - Filter with WHERE on dimensions. Use fully qualified names.
@@ -112,6 +114,8 @@ def write_answer(question: str, result: QueryResult) -> str:
     user = (
         f"Question: {question}\n\nSQL:\n{result.sql}\n\nResult ({result.row_count} rows):\n{table}"
     )
+    if result.truncated:
+        user += f"\n{CUT_OFF}"
     model = get_chat_model(LLMSettings.from_env())
     reply = model.with_structured_output(Answer, method="json_schema").invoke(
         [("system", ANSWER_PROMPT), ("user", user)]
@@ -119,13 +123,18 @@ def write_answer(question: str, result: QueryResult) -> str:
     return reply.answer.strip()
 
 
-def refusal(sql_plan: SqlPlan | None, answer: str = REFUSAL) -> AnalystAnswer:
+def known_terms(used: list[str], known: set[str]) -> list[str]:
+    """Only terms that are really in the glossary, like citations in the Policy agent."""
+    return [t for t in dict.fromkeys(used) if t in known]
+
+
+def refusal(sql_plan: SqlPlan, known: set[str], answer: str) -> AnalystAnswer:
     return AnalystAnswer(
         answer=answer,
         sql="",
         rows_used=[],
-        definitions_used=sql_plan.definitions_used if sql_plan else [],
-        assumptions=sql_plan.assumptions if sql_plan else [],
+        definitions_used=known_terms(sql_plan.definitions_used, known),
+        assumptions=sql_plan.assumptions,
         refused=True,
     )
 
@@ -143,7 +152,7 @@ def answer_question(question: str) -> AnalystAnswer:
                 plan = plan_sql(messages)
                 s.set_outputs(plan.model_dump())
             if plan.refused or not plan.sql.strip():
-                output = refusal(plan, f"{REFUSAL} {plan.reason}".strip())
+                output = refusal(plan, known, f"{REFUSAL} {plan.reason}".strip())
                 span.set_outputs(output.model_dump())
                 return output
             try:
@@ -156,16 +165,16 @@ def answer_question(question: str) -> AnalystAnswer:
                     ("user", f"That query failed with this error:\n{error}\nFix the query."),
                 ]
         if result is None:
-            output = refusal(plan, f"I could not run a valid query. The last error was: {error}")
+            message = f"I could not run a valid query. The last error was: {error}"
+            output = refusal(plan, known, message)
             span.set_outputs(output.model_dump())
             return output
         output = AnalystAnswer(
             answer=write_answer(question, result),
             sql=result.sql,
             rows_used=[dict(zip(result.columns, row, strict=True)) for row in result.rows],
-            # Only terms that are really in the glossary, like citations in the Policy agent.
-            definitions_used=[t for t in dict.fromkeys(plan.definitions_used) if t in known],
-            assumptions=plan.assumptions,
+            definitions_used=known_terms(plan.definitions_used, known),
+            assumptions=plan.assumptions + [CUT_OFF] * result.truncated,
             refused=False,
         )
         span.set_attributes({"sql": output.sql, "definitions_used": output.definitions_used})

@@ -3,7 +3,8 @@
 A query must parse, be exactly one SELECT, and touch only tables, views and metric views in the
 gold schema. LIMIT 200 is added if the query has none. It then runs through the SQL Statement
 Execution API as the read-only service principal, whose only data permission is SELECT on gold.
-The parser gives clear errors early; the grants are the real safeguard.
+The grants are the real safeguard for tables. They do not cover functions: every account user may
+run built-in ones such as system.ai.python_exec, so blocking those is up to the parser.
 
 ``run_readonly_sql`` takes and returns plain typed values, so an MCP server can register it.
 """
@@ -71,8 +72,10 @@ def check_query(sql: str, gold_schema: str | None = None) -> str:
     gold = (gold_schema or analyst_settings().gold_schema).lower()
     catalog, schema = gold.split(".")
     try:
-        statements = [s for s in sqlglot.parse(sql, read=DIALECT) if s is not None]
-    except sqlglot.errors.ParseError as error:
+        parsed = sqlglot.parse(sql, read=DIALECT)
+        # A comment after the final semicolon is parsed as an empty statement.
+        statements = [s for s in parsed if s is not None and not isinstance(s, exp.Semicolon)]
+    except sqlglot.errors.SqlglotError as error:
         raise QueryRejected(f"The query could not be parsed: {error}") from None
     if len(statements) != 1:
         raise QueryRejected(f"Send exactly one statement, not {len(statements)}.")
@@ -83,23 +86,34 @@ def check_query(sql: str, gold_schema: str | None = None) -> str:
     for node in query.walk():
         if isinstance(node, (exp.DML, exp.DDL, exp.Command, exp.Into)):
             raise QueryRejected(f"The query contains a {node.key.upper()}, which is not allowed.")
+        if isinstance(node, (exp.Parameter, exp.Placeholder)):
+            raise QueryRejected("Write values into the query. Parameters are not allowed.")
+        if isinstance(node, exp.Dot) and isinstance(node.expression, exp.Func):
+            raise QueryRejected("Functions from a schema are not allowed, only built-in ones.")
         if isinstance(node, exp.Func) and (
             _function_name(node) in BLOCKED_FUNCTIONS or _function_name(node).startswith("ai_")
         ):
             raise QueryRejected(f"The function {_function_name(node)} is not allowed.")
 
     ctes = {cte.alias_or_name.lower() for cte in query.find_all(exp.CTE)}
+    if len(ctes) != len(query.ctes):
+        # A nested WITH moves to the top of the generated SQL, where it could hide a real table.
+        raise QueryRejected("Put every WITH clause at the start of the query, with unique names.")
     for table in query.find_all(exp.Table):
         if not isinstance(table.this, exp.Identifier):
             raise QueryRejected("Table functions are not allowed in FROM.")
         name = table.name.lower()
+        for part in ("db", "catalog"):
+            # IDENTIFIER('...') and similar would otherwise look like a missing schema.
+            if not isinstance(table.args.get(part) or exp.to_identifier("x"), exp.Identifier):
+                raise QueryRejected("Write the catalog and schema as plain names.")
+        if name.startswith("__"):
+            raise QueryRejected(f"{name} is an internal pipeline table.")
         if not table.db and name in ctes:
             continue
         where = f"{(table.catalog or catalog).lower()}.{(table.db or schema).lower()}"
         if where != gold:
             raise QueryRejected(f"Only tables in {gold} are allowed, not {where}.{name}.")
-        if name.startswith("__"):
-            raise QueryRejected(f"{name} is an internal pipeline table.")
 
     if query.args.get("limit") is None:
         query = query.limit(LIMIT)
@@ -120,9 +134,21 @@ def _value(text: str | None, type_name: str):
     if text is None or type_name not in NUMERIC_TYPES:
         return text
     number = Decimal(text)
+    if not number.is_finite():
+        return text
     return (
         int(number) if number == number.to_integral_value() and "." not in text else float(number)
     )
+
+
+def _unique(names: list[str]) -> list[str]:
+    """Number repeated column names, so that no column is lost when rows become dicts."""
+    seen: dict[str, int] = {}
+    unique = []
+    for name in names:
+        seen[name] = seen.get(name, 0) + 1
+        unique.append(name if seen[name] == 1 else f"{name}_{seen[name]}")
+    return unique
 
 
 def execute(sql: str, timeout_seconds: int = 120) -> QueryResult:
@@ -146,10 +172,11 @@ def execute(sql: str, timeout_seconds: int = 120) -> QueryResult:
     rows = [[_value(v, c.type_name.value) for v, c in zip(r, columns, strict=True)] for r in data]
     return QueryResult(
         sql=sql,
-        columns=[c.name for c in columns],
+        columns=_unique([c.name for c in columns]),
         rows=rows,
         row_count=len(rows),
-        truncated=bool(result.manifest.truncated),
+        # The added LIMIT stops at the same number, and then the API does not report a cut.
+        truncated=bool(result.manifest.truncated) or len(rows) >= LIMIT,
     )
 
 
@@ -157,7 +184,8 @@ def run_readonly_sql(query: str) -> QueryResult:
     """Run one read-only SELECT on the gold tables and metric views, and return the rows.
 
     Use fully qualified names. For a metric view, write MEASURE(name) and GROUP BY its
-    dimensions. At most 200 rows come back. The result includes the exact SQL that ran.
+    dimensions. At most 200 rows come back, and truncated says whether there may be more. The
+    result includes the exact SQL that ran.
 
     Args:
         query: A single Databricks SQL SELECT statement.

@@ -8,6 +8,8 @@
 # reference_sql: gives the expected result. compute_sql_expected.py runs it and writes
 #                sql_expected.json. It is not compared with the agent's SQL: only results are.
 # ordered:       true when the order of the rows matters.
+# holdout:       true for questions added after the prompt was last changed. Never use them to
+#                choose a prompt change, and report them separately.
 
 # --- DRAFT: Metric questions ---
 - id: sql-01
@@ -56,13 +58,13 @@
   status: DRAFT
   type: metric
   question: "What is the loss ratio for each product?"
-  definitions: [loss ratio]
+  definitions: [paid loss ratio (written premium basis)]
   reference_sql: SELECT product, MEASURE(loss_ratio) FROM loss_ratio_metrics GROUP BY product
 - id: sql-09
   status: DRAFT
   type: metric
   question: "What is the loss ratio on Homeowners in the North?"
-  definitions: [loss ratio]
+  definitions: [paid loss ratio (written premium basis)]
   reference_sql: >-
     SELECT MEASURE(loss_ratio) FROM loss_ratio_metrics
     WHERE product = 'Homeowners' AND region = 'North'
@@ -145,4 +147,42 @@
   status: DRAFT
   type: refuse
   question: "On average, how many days pass between a loss and the customer reporting it?"
+  definitions: []
+
+# --- DRAFT: Holdout ---
+- id: sql-21
+  status: DRAFT
+  holdout: true
+  type: metric
+  question: "How many claims have we turned down in the Central region?"
+  definitions: [denied claim]
+  reference_sql: SELECT MEASURE(denied_claims) FROM claims_metrics WHERE region = 'Central'
+- id: sql-22
+  status: DRAFT
+  holdout: true
+  type: metric
+  question: "Taking all our business together, what is the loss ratio?"
+  definitions: [paid loss ratio (written premium basis)]
+  reference_sql: SELECT MEASURE(loss_ratio) FROM loss_ratio_metrics
+- id: sql-23
+  status: DRAFT
+  holdout: true
+  type: filter
+  question: "In which month did the most losses happen, going by number of claims?"
+  definitions: [claim count]
+  reference_sql: >-
+    SELECT loss_month FROM claims_metrics
+    GROUP BY loss_month ORDER BY MEASURE(claim_count) DESC LIMIT 1
+- id: sql-24
+  status: DRAFT
+  holdout: true
+  type: filter
+  question: "How many claims were overpaid in each region?"
+  definitions: [claim leakage]
+  reference_sql: SELECT region, MEASURE(leakage_claims) FROM leakage_metrics GROUP BY region
+- id: sql-25
+  status: DRAFT
+  holdout: true
+  type: refuse
+  question: "What share of our policyholders are under 30?"
   definitions: []

@@ -2,8 +2,8 @@
 
 A multi-agent assistant for an insurance data platform, built on Databricks Free Edition.
 
-**Status:** The data layer, the Policy agent and the Analyst agent work. The supervisor graph is
-built, but its routing decision is not written yet. The DataOps agent and the app are still stubs.
+**Status:** The data layer, the Policy agent, the Analyst agent and the supervisor's routing work. The
+DataOps agent and the app are still stubs.
 All data is synthetic and belongs to Quillmark Mutual, an invented insurer.
 
 ## The problem
@@ -124,7 +124,7 @@ The Analyst answers questions about claims figures, or refuses when the data is 
 1. It looks up business terms from the question in a glossary table, so "overpaid" means claim
    leakage and "claims cost" means the paid amount.
 2. The model writes one query. Metric views hold the agreed definitions of claim count, paid amount,
-   claim leakage and loss ratio, so it uses those before plain tables.
+   claim leakage and paid loss ratio (written premium basis), so it uses those before plain tables.
 3. `run_readonly_sql` checks the query and runs it as an identity that can only read gold.
 4. If the query fails, the model gets the error and one more try.
 5. The model answers from the rows. The reply includes the SQL, the rows, the definitions used and
@@ -132,13 +132,45 @@ The Analyst answers questions about claims figures, or refuses when the data is 
 
 The metric views and glossary are defined in [semantic/](semantic/).
 
+The paid loss ratio (written premium basis) is claims paid divided by premium written. An
+incurred/earned loss ratio differs: it also counts money set aside for open claims, and only the
+premium for cover already provided.
+
+## Routing
+
+The supervisor decides which agents answer a question.
+
+1. A question that opens with a write command (delete, update, drop, insert, alter or truncate) is
+   refused before any model is called. Ordinary phrases such as "Update me on" and "Drop in" are not
+   treated as commands. The rule only gives a quick, clear refusal: the read-only SQL identity is
+   what protects the data.
+2. Otherwise the model answers three yes/no questions, with a reason: does it need figures from the
+   claims data, does it need a rule from the policy documents, and is it a pipeline or data-quality
+   problem? The definitions were drafted with AI assistance and approved by the repository owner.
+3. Code turns those answers into agents. The model never names one.
+
+| Signals | Agents |
+|---|---|
+| Pipeline problem, whatever else is true | DataOps only |
+| Needs figures | Analyst |
+| Needs a policy rule | Policy |
+| Needs both | Analyst and Policy, in parallel |
+| None | None: the supervisor refuses |
+
+If the model call fails, the Analyst and the Policy agent both run, and the recorded reason says so.
+
+The DataOps agent is still a stub, so its questions are routed but not answered yet.
+
 ## Evaluation
 
-The Policy agent is scored on 34 draft questions written by Claude Code and five questions written
-by the repository owner. The owner's questions are a fairer test, because the system was not
-tuned on them. Details are in [evals/README.md](evals/README.md).
+Details of every metric are in [evals/README.md](evals/README.md).
 
-| Metric | Drafts (34) | Owner (5) | CI gate minimum |
+### Policy agent
+
+The Policy agent is scored on 34 draft questions written by Claude Code, and on five OWNER questions
+that were drafted with AI assistance and reviewed by the owner.
+
+| Metric | Drafts (34) | OWNER (5) | CI gate minimum |
 |---|---|---|---|
 | `retrieval_hit_at_5` | 0.97 | 1.00 | 0.93 |
 | `citation_precision` | 0.98 | 0.88 | 0.95 |
@@ -153,9 +185,9 @@ tuned on them. Details are in [evals/README.md](evals/README.md).
 Each metric covers only the questions it applies to, so the counts differ. The CI gate checks the
 draft results recorded in [evals/results/](evals/results/), because CI cannot call Databricks.
 
-**Faithfulness is report only.** The judge model agreed with the owner's labels on 7 of 10 answers.
-In all three disagreements it passed an answer that the owner failed, so it is too lenient on
-invented details. On nine answers known to be wrong, it scored six at 0.5 or less.
+**Faithfulness is report only.** The judge model agreed with the calibration labels, which were set by
+the owner with AI assistance, on 7 of 10 answers. In all three disagreements it passed an answer
+that was labelled a fail, so it is too lenient on invented details. On nine answers known to be wrong, it scored six at 0.5 or less.
 
 **Retrieval** (share of answerable draft questions where every needed section was found):
 
@@ -179,9 +211,41 @@ smaller model, Gemma 3 12B, now rewrites and reranks, and the main model takes o
 **Known limitations** (phase 4 work):
 
 - **Under-citing on multi-document answers.** The agent often answers correctly but cites only one
-  of the sections it needed. Citation recall on the owner's questions is 0.75.
+  of the sections it needed. Citation recall on the OWNER questions is 0.75.
 - **Judge leniency.** The faithfulness judge passes some answers that add details the sources do not
   contain.
+
+### Analyst agent
+
+One run over 25 draft questions written by Claude Code. The five holdout questions were added after
+the last prompt change, so no prompt change was based on them.
+
+| Metric | Original (20) | Holdout (5) |
+|---|---|---|
+| `sql_result_match` | 1.00 | 1.00 |
+| `definition_used` | 1.00 | 1.00 |
+| `refusal_accuracy` | 1.00 | 1.00 |
+| Questions that needed the retry | 0 | 0 |
+
+### Routing
+
+One run over 20 draft questions written by Claude Code. There are no owner questions yet.
+
+| Metric | Drafts (20) |
+|---|---|
+| `routing_accuracy` | 1.00 (20 of 20) |
+
+**Latency** per question:
+
+| | `route()` | Whole graph |
+|---|---|---|
+| p50 | 1.6 s | 8.9 s |
+| p95 | 4.4 s | 21.2 s |
+
+The whole-graph times leave out questions that the supervisor refused or sent to DataOps, because no
+working agent runs for them.
+
+No thresholds apply to these two suites yet.
 
 ## Run it
 
@@ -212,6 +276,7 @@ To run the agent evaluations:
 pip install -e ".[agent,evals]"
 python evals/run_evals.py rag
 python evals/run_evals.py sql
+python evals/run_evals.py routing
 ```
 
 The Analyst needs a read-only identity first: see [tools/README.md](tools/README.md).

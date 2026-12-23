@@ -1,9 +1,14 @@
 # Routing cases for the supervisor.
 #
-# DRAFT: every case was proposed by Claude Code and waits for the owner's review, except that
-# route-01 reuses the owner's own question (owner-05 in rag.yaml).
-#
+# status: DRAFT (proposed by Claude Code and waiting for the owner's review) or OWNER (supplied by
+#         the repository owner). There are no OWNER cases yet.
 # agents: the agents route() should choose, in any order. An empty list means refuse.
+
+# --- OWNER: add your routing questions here, with ids route-owner-01 and up ---
+# - id: route-owner-01
+#   status: OWNER
+#   question: ""
+#   agents: []
 
 # --- DRAFT: Analyst ---
 - id: route-01
@@ -11,8 +16,8 @@
   question: "What was our average settlement time for auto claims last quarter?"
   agents: [analyst]
   note: >-
-    Owner's question. It asks for a figure, so it belongs to the Analyst. The Analyst should then
-    refuse it, because gold has no settlement dates.
+    Same question as owner-05 in rag.yaml. It asks for a figure, so it belongs to the Analyst. The
+    Analyst should then refuse it, because gold has no settlement dates.
 - id: route-02
   status: DRAFT
   question: "How many homeowners claims came from the North?"

@@ -2,14 +2,14 @@
 
 | Suite | Status |
 |---|---|
-| `rag` | Policy agent: 34 draft questions, with a place for the owner's five |
-| `sql` | Analyst agent: 20 draft questions |
-| `routing` | Supervisor: 20 draft cases. Cannot run until `route()` is written |
+| `rag` | Policy agent: 34 draft questions, and five OWNER questions drafted with AI assistance and reviewed by the owner |
+| `sql` | Analyst agent: 20 draft questions and five draft holdout questions |
+| `routing` | Supervisor: 20 draft questions, with a marked place for the owner's |
 | `triage` | Template only |
 
 ```powershell
 python evals/run_evals.py rag
-python evals/run_evals.py rag --status OWNER   # only the owner's questions
+python evals/run_evals.py rag --status OWNER   # only the OWNER questions
 ```
 
 Results go to the MLflow experiment named in `config/rag.yml`. Each run logs the average of every
@@ -50,8 +50,8 @@ The prompts are in [judges/](judges/).
 
 **`faithfulness` is report only.** It makes mistakes in both directions:
 
-- **It accepts wrong answers.** It agreed with the owner's labels on 7 of 10 answers, and all three
-  disagreements were answers the owner failed and the judge passed. It scores 6 of the 9 negative
+- **It accepts wrong answers.** It agreed with the calibration labels on 7 of 10 answers, and all three
+  disagreements were answers labelled a fail that the judge passed. It scores 6 of the 9 negative
   controls at 0.5 or less. The figure check catches invented currencies, but not every invented
   detail.
 - **It rejects right answers.** It sometimes shortens a quote with "..." or joins two passages, so the
@@ -71,16 +71,17 @@ It calls the judge model, so normal test runs leave it out.
 **Future work:** run these tests on a schedule in GitHub Actions. That needs Databricks credentials
 stored as repository secrets, and has been left for later.
 
-### Checking the judge against a human
+### Checking the judge against the calibration labels
 
 [judges/calibration.yaml](judges/calibration.yaml) holds ten answers from the first 34-question run.
-Label each answer with `python scripts/label_calibration.py`, then run:
+Their labels were set by the owner with AI assistance, using `python scripts/label_calibration.py`. To
+compare the judge with them, run:
 
 ```powershell
 python evals/judge_agreement.py
 ```
 
-It reports how often the judge and the human agree, and explains each disagreement. Ten answers give
+It reports how often the judge and the labels agree, and explains each disagreement. Ten answers give
 a rough picture, not a precise rate.
 
 ### How `grounded_numbers` works
@@ -122,35 +123,54 @@ This runs only the search steps and reports `retrieval_hit_at_5`.
 ## The sql suite
 
 ```powershell
-python evals/compute_sql_expected.py   # after new data is loaded
+python evals/compute_sql_expected.py   # after the data changes
 python evals/run_evals.py sql
 ```
 
 | Metric | Applies to | Score |
 |---|---|---|
 | `sql_result_match` | Answerable questions | 1 if the query's rows contain the expected result |
-| `definition_used` | Answerable questions | 1 if every expected glossary term was used |
+| `definition_used` | Answered questions, not refusals | 1 if every expected glossary term was used |
 | `refusal_accuracy` | All questions | 1 if the agent refused exactly when it should |
 
 `sql_result_match` compares result sets, never SQL text. Column names, column order, extra columns and
-row order are ignored, except that ranking questions check the order. Numbers may differ by 0.01.
+row order are ignored, except that ranking questions check the order. Numbers may differ by
+0.005, which allows rounding to two decimals.
 
 The expected results come from each question's `reference_sql`, run on the current data. They are
-stored with the claim count, and the eval stops if the data has changed since.
+stored with a fingerprint of the data: the claim count, paid amount and written premium. The eval
+stops if any of them has changed since.
+
+**Holdout questions** are marked `holdout: true` in `golden/sql.yaml`. They were added after the last
+prompt change, and are reported separately. Never use them to choose a prompt change: once a change
+is based on them, they are no longer a holdout.
 
 ## The routing suite
 
-`routing_accuracy` is 1 when `route()` returns exactly the expected agents, in any order.
+```powershell
+python evals/run_evals.py routing           # only route()
+python evals/run_evals.py routing --graph   # the whole supervisor
+```
 
-## Owner questions
+`routing_accuracy` is 1 when `route()` returns exactly the expected agents, in any order. An empty
+list means that the supervisor should refuse. There are 20 draft questions and no owner questions yet.
+Once the owner adds some to `golden/routing.yaml`, they are reported separately. The definitions in
+the routing prompt were drafted with AI assistance and approved by the repository owner.
 
-Add them with `python scripts/add_owner_questions.py`, and score only them with
+With `--graph`, each question runs through the whole supervisor, to measure how long a user would
+wait. DataOps questions are routed and scored, but not counted in the graph latency, because that
+agent is a stub.
+
+## OWNER questions
+
+The five in `golden/rag.yaml` were drafted with AI assistance and reviewed by the owner. Add more with `python scripts/add_owner_questions.py`, and score only them with
 `python evals/run_evals.py rag --status OWNER`.
 
 ## Thresholds
 
-[thresholds.yaml](thresholds.yaml) holds the minimums the owner approved, unchanged from
-[thresholds.proposed.yaml](thresholds.proposed.yaml). `faithfulness`, `partial_answer_accuracy` and
+[thresholds.yaml](thresholds.yaml) holds the minimums the owner approved for the `rag` suite, unchanged
+from [thresholds.proposed.yaml](thresholds.proposed.yaml). That file also proposes minimums for `sql`
+and `routing`, which are not applied. `faithfulness`, `partial_answer_accuracy` and
 `premise_correction` are report only.
 
 CI has no Databricks login, so its eval gate does not run the eval. It checks the summary that the

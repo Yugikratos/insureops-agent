@@ -1,8 +1,8 @@
 """Compute the expected results for evals/golden/sql.yaml from the current gold data.
 
 Runs each reference_sql through run_readonly_sql and writes sql_expected.json. Rerun it after
-new batches are loaded, because the figures change with the data. The claim count is stored as
-a fingerprint, so run_evals.py can refuse to score against out-of-date results.
+the data changes. A fingerprint of the data is stored with the results, so run_evals.py can
+refuse to score against out-of-date ones.
 
 Example: python evals/compute_sql_expected.py
 """
@@ -22,9 +22,12 @@ GOLDEN = Path(__file__).parent / "golden"
 EXPECTED = GOLDEN / "sql_expected.json"
 
 
-def claim_count() -> int:
-    """Identifies the state of the gold data."""
-    return run_readonly_sql("SELECT MEASURE(claim_count) FROM claims_metrics").rows[0][0]
+def data_fingerprint() -> dict[str, float]:
+    """Totals that identify the state of the gold data."""
+    claims = "SELECT MEASURE(claim_count), MEASURE(paid_amount) FROM claims_metrics"
+    premium = "SELECT MEASURE(written_premium) FROM loss_ratio_metrics"
+    values = run_readonly_sql(claims).rows[0] + run_readonly_sql(premium).rows[0]
+    return dict(zip(("claim_count", "paid_amount", "written_premium"), values, strict=True))
 
 
 def main() -> None:
@@ -37,11 +40,11 @@ def main() -> None:
         raise SystemExit(f"These reference queries returned nothing: {', '.join(empty)}")
     record = {
         "computed": date.today().isoformat(),
-        "claim_count": claim_count(),
+        "data": data_fingerprint(),
         "results": {c["id"]: r.rows for c, r in zip(cases, results, strict=True)},
     }
     EXPECTED.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8", newline="\n")
-    print(f"Wrote {len(cases)} expected results for {record['claim_count']} claims.")
+    print(f"Wrote {len(cases)} expected results for {record['data']}.")
 
 
 if __name__ == "__main__":

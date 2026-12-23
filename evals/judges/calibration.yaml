@@ -1,4 +1,5 @@
-# Ten answers from the phase 2 baseline run, for checking the faithfulness judge against a human.
+# Ten answers from the phase 2 baseline run, for checking the faithfulness judge.
+# The labels were set by the owner with AI assistance.
 #
 # Label each one with: python scripts/label_calibration.py
 #   pass: the chunks support everything the answer says about the policy

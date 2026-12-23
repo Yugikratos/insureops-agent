@@ -28,6 +28,8 @@ def check(sql: str) -> str:
         f"SELECT * FROM (SELECT product FROM {GOLD}.claims_summary) s",
         f"SELECT 1 /* ; DROP TABLE x */ FROM {VIEW}",
         f"SELECT 'DROP TABLE x' AS text FROM {VIEW}",
+        f"SELECT region FROM {VIEW}; -- a note",
+        f"SELECT ROUND(MEASURE(paid_amount), 2), YEAR(loss_month) FROM {VIEW} v GROUP BY 2",
     ],
 )
 def test_allowed(sql):
@@ -67,6 +69,17 @@ def test_allowed(sql):
         (f"SELECT ai_query('model', 'hi') FROM {VIEW}", "ai_query"),
         (f"SELECT http_request(conn => 'x', method => 'GET', path => '/') FROM {VIEW}", "http"),
         (f"SELECT * FROM {GOLD}.__materialization_x", "internal"),
+        ("SELECT * FROM IDENTIFIER('workspace.dev_insureops_silver').claims", "plain names"),
+        ("SELECT * FROM workspace.IDENTIFIER('dev_insureops_silver').claims", "plain names"),
+        ("SELECT * FROM IDENTIFIER('system').dev_insureops_gold.claims_summary", "plain names"),
+        ("SELECT * FROM :s.claims", "not allowed|plain names"),
+        (f"SELECT * FROM {VIEW} WHERE region = :r", "Parameters"),
+        (f"SELECT system.ai.python_exec('print(1)') FROM {VIEW}", "built-in"),
+        (f"SELECT `system`.`ai`.`python_exec`('print(1)') FROM {VIEW}", "built-in"),
+        (f"SELECT workspace.dev_insureops_silver.f(1) FROM {VIEW}", "built-in"),
+        (f"SELECT * FROM (WITH a AS (SELECT 1 x FROM {VIEW}) SELECT * FROM a) s", "WITH"),
+        (f"WITH __x AS (SELECT 1 a FROM {VIEW}) SELECT * FROM __x", "internal"),
+        (f"SELECT 'abc FROM {VIEW}", "parse"),
         ("SELEC region FROM claims", "parse"),
         ("", "exactly one"),
     ],
@@ -107,6 +120,25 @@ def test_returns_rows_and_the_sql_that_ran(monkeypatch):
     assert result.rows == [["North", 12, 10.5], ["East", 3, None]]
     assert result.columns == ["region", "n", "paid"] and result.sql.endswith("LIMIT 200")
     assert calls[0][0] == result.sql and calls[0][1]["row_limit"] == 200
+
+
+@pytest.mark.parametrize(("count", "truncated"), [(199, False), (200, True)])
+def test_a_full_result_is_marked_as_possibly_cut_off(monkeypatch, count, truncated):
+    column = SimpleNamespace(name="n", type_name=SimpleNamespace(value="INT"))
+    reply = SimpleNamespace(
+        status=SimpleNamespace(state=SimpleNamespace(value="SUCCEEDED"), error=None),
+        manifest=SimpleNamespace(schema=SimpleNamespace(columns=[column]), truncated=False),
+        result=SimpleNamespace(data_array=[["1"]] * count),
+    )
+    statements = SimpleNamespace(execute_statement=lambda *args, **kwargs: reply)
+    client = SimpleNamespace(statement_execution=statements)
+    monkeypatch.setattr(tool, "_client", lambda: (client, "wh"))
+    assert tool.execute("SELECT 1").truncated is truncated
+
+
+def test_repeated_columns_and_odd_numbers_are_kept():
+    assert tool._unique(["a", "paid", "paid"]) == ["a", "paid", "paid_2"]
+    assert tool._value("Infinity", "DOUBLE") == "Infinity" and tool._value("1.50", "DECIMAL") == 1.5
 
 
 def test_rejected_query_never_reaches_the_warehouse(monkeypatch):

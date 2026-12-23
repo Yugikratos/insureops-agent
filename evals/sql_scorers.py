@@ -8,7 +8,8 @@ from __future__ import annotations
 from itertools import permutations
 
 SQL_METRICS = ("sql_result_match", "definition_used", "refusal_accuracy")
-TOLERANCE = 0.01
+# Allows a figure rounded to two decimals, and no more: a loss ratio is below 1.
+TOLERANCE = 0.005 + 1e-9
 
 
 def _normal(value):
@@ -44,7 +45,7 @@ def results_match(actual: list[list], expected: list[list], ordered: bool = Fals
     """Whether the actual rows contain the expected result.
 
     Column names, column order and extra columns are ignored. Row order counts only when
-    ``ordered`` is true. Numbers may differ by 0.01, which allows for rounding.
+    ``ordered`` is true. Numbers may differ by 0.005, which allows for rounding.
     """
     if len(actual) != len(expected):
         return False
@@ -82,6 +83,8 @@ def score_sql(case: dict, reply: dict, expected: list[list] | None) -> tuple[dic
         not reply["refused"] and results_match(rows, expected, case.get("ordered", False)),
         "refused" if reply["refused"] else f"got {rows[:5]}, expected {expected[:5]}",
     )
+    if reply["refused"]:
+        return scores, reasons
     missing = set(case["definitions"]) - set(reply["definitions_used"])
     record("definition_used", not missing, f"not used: {', '.join(sorted(missing))}")
     return scores, reasons
