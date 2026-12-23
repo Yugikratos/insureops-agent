@@ -28,15 +28,21 @@ jobs:
       - run: ruff format --check .
       - run: pytest
 
-  # Placeholders. They are skipped, not passed, so CI does not claim checks it never ran.
+  # CI has no Databricks login, so it checks the latest recorded results (evals/results/)
+  # against evals/thresholds.yaml instead of running the eval.
   eval-gate:
-    name: Eval gate (placeholder)
-    if: ${{ false }}
+    name: Eval gate
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - run: echo "Run evals/run_evals.py and fail below evals/thresholds.yaml, once the owner has added it"
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml
+      - run: python evals/check_thresholds.py
 
+  # Placeholder: skipped, not passed, so CI does not claim a check it never ran.
   bundle-deploy:
     name: Bundle deploy (placeholder)
     if: ${{ false }}

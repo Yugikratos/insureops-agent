@@ -1,0 +1,43 @@
+{
+  "recorded": "2026-12-24",
+  "mlflow_run_id": "d3f44c97629d41e7bd5353b5fd127313",
+  "summary": {
+    "retrieval_hit_at_5": {
+      "mean": 0.967741935483871,
+      "n": 31
+    },
+    "citation_precision": {
+      "mean": 0.9838709677419355,
+      "n": 31
+    },
+    "citation_recall": {
+      "mean": 0.9838709677419355,
+      "n": 31
+    },
+    "faithfulness": {
+      "mean": 0.8494623655913978,
+      "n": 31
+    },
+    "grounded_numbers": {
+      "mean": 0.875,
+      "n": 24
+    },
+    "refusal_accuracy": {
+      "mean": 1.0,
+      "n": 34
+    },
+    "partial_answer_accuracy": {
+      "mean": 1.0,
+      "n": 2
+    },
+    "premise_correction": {
+      "mean": 1.0,
+      "n": 3
+    },
+    "missing_info_flagged": {
+      "mean": 0.967741935483871,
+      "n": 31
+    }
+  },
+  "note": "Answers from the DRAFT run of 2026-12-24; faithfulness rescored with the grounded_numbers figure rule, no answers regenerated."
+}

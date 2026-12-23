@@ -37,20 +37,21 @@ the agent's model, so it should not share the agent's blind spots.
 
 For `faithfulness`, the judge splits the answer into atomic claims and gives a verbatim quote for each
 one, or no quote. Code then checks two things: that the quote is an exact part of a retrieved chunk,
-and that every number and currency symbol in the claim also appears in the quote. A claim passes
-only if both hold. The score is supported claims divided by all claims.
-
-The figure check is strict, so a right claim with a calculated amount, or an amount from the
-question, also fails.
+and that the claim's figures are accounted for, by the same rule as `grounded_numbers` with the
+quote as the cited text. A number may be in the quote, appear word for word in the question, or come
+from a calculation the claim shows. A currency must be in the quote. A claim passes only if both
+checks hold. The score is supported claims divided by all claims.
 
 For `premise_correction`, the judge compares the answer with the `correction` in the golden set.
 
 The prompts are in [judges/](judges/).
 
-**Do not rely on `faithfulness` yet.** It makes mistakes in both directions:
+**`faithfulness` is report only.** It makes mistakes in both directions:
 
-- **It accepts wrong answers.** It fails 8 of the 9 negative controls. The quote is real, but it does
-  not prove the claim: the judge accepts "up to 50,000" as proof of "up to $50,000".
+- **It accepts wrong answers.** It agreed with the owner's labels on 7 of 10 answers, and all three
+  disagreements were answers the owner failed and the judge passed. It scores 6 of the 9 negative
+  controls at 0.5 or less. The figure check catches invented currencies, but not every invented
+  detail.
 - **It rejects right answers.** It sometimes shortens a quote with "..." or joins two passages, so the
   exact match fails.
 
@@ -123,6 +124,16 @@ Add them with `python scripts/add_owner_questions.py`, and score only them with
 
 ## Thresholds
 
-None are set, and the CI eval gate is off. The repository owner will add them in
-`evals/thresholds.yaml`. A proposal based on the draft baseline is in
-[thresholds.proposed.yaml](thresholds.proposed.yaml); nothing reads it.
+[thresholds.yaml](thresholds.yaml) holds the minimums the owner approved, unchanged from
+[thresholds.proposed.yaml](thresholds.proposed.yaml). `faithfulness`, `partial_answer_accuracy` and
+`premise_correction` are report only.
+
+CI has no Databricks login, so its eval gate does not run the eval. It checks the summary that the
+last run saved in [results/](results/):
+
+```powershell
+python evals/check_thresholds.py
+```
+
+After running the eval, commit the updated file in `results/`. Running the eval in CI needs
+Databricks credentials as repository secrets, which is future work.

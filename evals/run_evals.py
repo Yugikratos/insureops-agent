@@ -104,6 +104,19 @@ def run_retrieval(label: str) -> dict:
     return {"retrieval_hit_at_5": score, "n": len(rows)}
 
 
+def save_results(status: str | None, summary: dict, run_id: str, note: str = "") -> Path:
+    """Write the summary that the CI eval gate checks. Commit it after a run."""
+    from datetime import date
+
+    path = GOLDEN.parent / "results" / f"rag-{status or 'ALL'}.json"
+    path.parent.mkdir(exist_ok=True)
+    record = {"recorded": date.today().isoformat(), "mlflow_run_id": run_id, "summary": summary}
+    if note:
+        record["note"] = note
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return path
+
+
 def run_rag(status: str | None = None) -> dict:
     import mlflow
 
@@ -118,7 +131,7 @@ def run_rag(status: str | None = None) -> dict:
         raise SystemExit(f"No questions with status {status}")
 
     rows = []
-    with mlflow.start_run(run_name="policy-rag"):
+    with mlflow.start_run(run_name="policy-rag") as run:
         mlflow.log_params(
             {
                 "model": LLMSettings.from_env().model,
@@ -158,6 +171,7 @@ def run_rag(status: str | None = None) -> dict:
         mlflow.log_metrics({name: s["mean"] for name, s in summary.items()})
         mlflow.log_metrics({f"{name}_n": s["n"] for name, s in summary.items()})
         mlflow.log_dict({"summary": summary, "cases": rows}, "results.json")
+        save_results(status, summary, run.info.run_id)
         mlflow.flush_trace_async_logging()
         # One request per score, so send them in parallel. Keep the pool small: each request may
         # ask the Databricks CLI for a token, and too many at once makes some of them fail.
