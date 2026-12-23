@@ -16,6 +16,46 @@
 #   expected:
 #     - {doc: "", section: ""}
 
+- id: owner-01
+  status: OWNER
+  type: single
+  question: "Customer's car got damaged by hail while parked at the office, do we cover it?"
+  expected:
+    - {doc: "Personal Auto Policy", section: "1. What is covered"}
+
+- id: owner-02
+  status: OWNER
+  type: numeric
+  question: "Homeowner has a 18,000 burst pipe claim and a 1,000 deductible, what do we actually pay?"
+  expected:
+    - {doc: "Homeowners Policy", section: "2. Deductible"}
+    - {doc: "Homeowners Policy", section: "3. Water damage"}
+    - {doc: "Claim Payment and Leakage Standard", section: "1. Calculating the payment"}
+
+- id: owner-03
+  status: OWNER
+  type: partial
+  question: "Can a team lead sign off a 40,000 water damage claim on a homeowners policy, or does it need someone higher?"
+  expected:
+    - {doc: "Homeowners Policy", section: "3. Water damage"}
+    - {doc: "Claims Authority Limits", section: "1. Payment authority"}
+    - {doc: "Claims Authority Limits", section: "2. Rules"}
+  missing: "The documents do not define a team lead's approval authority; they only give adjuster (up to 10,000), senior adjuster (up to 50,000) and claims manager (up to 250,000) limits"
+
+- id: owner-04
+  status: OWNER
+  type: false_premise
+  question: "Since late reporting is fine as long as it's within a year, can we accept a claim reported 10 months after the loss without any review?"
+  expected:
+    - {doc: "Claims Handling Guideline", section: "2. Late reporting"}
+  correction: "A claim reported more than 30 days after the loss needs a supervisor's review, so a claim reported 10 months later cannot be accepted without review. Late reporting alone is not a reason to deny it; denial needs evidence that the delay harmed our ability to investigate."
+
+- id: owner-05
+  status: OWNER
+  type: unanswerable
+  question: "What was our average settlement time for auto claims last quarter?"
+  expected: []
+
 # --- DRAFT: First set ---
 - id: rag-01
   status: DRAFT
