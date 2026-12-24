@@ -2,8 +2,8 @@
 
 A multi-agent assistant for an insurance data platform, built on Databricks Free Edition.
 
-**Status:** The data layer (phase 1) and the Policy agent (phase 2) work. The Analyst and DataOps
-agents, supervisor routing and the app are still stubs.
+**Status:** The data layer, the Policy agent, the Analyst agent and the supervisor's routing work. The
+DataOps agent and the app are still stubs.
 All data is synthetic and belongs to Quillmark Mutual, an invented insurer.
 
 ## The problem
@@ -117,13 +117,89 @@ The Policy agent answers from twelve policy documents, or refuses.
 Each step is traced in MLflow with its chunk IDs. Index and endpoint names are set in
 [config/rag.yml](config/rag.yml).
 
+## Analyst agent
+
+The Analyst answers questions about claims figures, or refuses when the data is not there.
+
+1. It looks up business terms from the question in a glossary table, so "overpaid" means claim
+   leakage and "claims cost" means the paid amount.
+2. The model writes one query. Metric views hold the agreed definitions of claim count, paid amount,
+   claim leakage and paid loss ratio (written premium basis), so it uses those before plain tables.
+3. `run_readonly_sql` checks the query and runs it as an identity that can only read gold.
+4. If the query fails, the model gets the error and one more try.
+5. The model answers from the rows. The reply includes the SQL, the rows, the definitions used and
+   any assumptions.
+
+The metric views and glossary are defined in [semantic/](semantic/).
+
+The paid loss ratio (written premium basis) is claims paid divided by premium written. An
+incurred/earned loss ratio differs: it also counts money set aside for open claims, and only the
+premium for cover already provided.
+
+## Routing
+
+The supervisor decides which agents answer a question.
+
+1. A question that opens with a write command (delete, update, drop, insert, alter or truncate) is
+   refused before any model is called. Ordinary phrases such as "Update me on" and "Drop in" are not
+   treated as commands. The rule only gives a quick, clear refusal: the read-only SQL identity is
+   what protects the data.
+2. Otherwise the model answers three yes/no questions, with a reason: does it need figures from the
+   claims data, does it need a rule from the policy documents, and is it a pipeline or data-quality
+   problem? The definitions were drafted with AI assistance and approved by the repository owner.
+3. Code turns those answers into agents. The model never names one.
+
+| Signals | Agents |
+|---|---|
+| Pipeline problem, whatever else is true | DataOps only |
+| Needs figures | Analyst |
+| Needs a policy rule | Policy |
+| Needs both | Analyst and Policy, in parallel |
+| None | None: the supervisor refuses |
+
+If the model call fails, the Analyst and the Policy agent both run, and the recorded reason says so.
+
+The DataOps agent is still a stub, so its questions are routed but not answered yet.
+
+## Security
+
+The Analyst runs SQL that a model wrote, so three layers limit what a query can do:
+
+| Layer | What it does | What it does not cover |
+|---|---|---|
+| Parser (`run_readonly_sql`) | Allows one `SELECT`, on gold tables and metric views only, calling only functions on a short list | Mistakes in the parser itself |
+| Read-only identity | Databricks denies the service principal the project's bronze, silver and ops tables, except the glossary | Functions, and the schemas that Databricks shares with every account user, such as `system.ai` |
+| Row limit | Returns at most 200 rows, and says when a result was cut off | What the query reads or runs |
+
+**What a review found.** The first parser blocked a list of risky functions. A review got
+`SELECT system.ai.python_exec(...)` past it, and it ran Python in Databricks' sandbox as the read-only
+identity. Databricks documents that sandbox as stateless and unable to access files. Whether it can
+reach the network was not tested. The review found no other way past the grants.
+
+**Why the `SELECT` grants did not stop it.** They control which tables an identity can read. Running a
+function needs a different permission, `EXECUTE`, and Databricks grants that on the whole `system.ai`
+schema to every account user. The function reads no table, so the table grants had nothing to deny.
+
+**Why the parser now uses an allowlist.** A blocklist is only as good as its author's knowledge of every
+risky function, and Databricks keeps adding new ones. The allowlist holds the aggregate, date, string,
+maths, conditional, cast and window functions that the Analyst needs, plus `MEASURE`. Anything else is
+rejected by name, so the agent can correct its query on the retry.
+
+A second review then tested the allowlist. `SELECT TRANSFORM(...) USING '<command>'`, which runs an
+operating-system command, passed because the parsing library does not treat it as a function. The
+warehouse refused to run it. The parser now rejects it, and runs every check again on the SQL it
+generates, because that is what is actually sent.
+
 ## Evaluation
 
-The Policy agent is scored on 34 draft questions written by Claude Code and five questions written
-by the repository owner. The owner's questions are a fairer test, because the system was not
-tuned on them. Details are in [evals/README.md](evals/README.md).
+Details of every metric are in [evals/README.md](evals/README.md).
 
-| Metric | Drafts (34) | Owner (5) | CI gate minimum |
+### Policy agent
+
+The Policy agent is scored on 34 draft questions written by Claude Code, and on five OWNER questions
+that were drafted with AI assistance and reviewed by the owner.
+
+| Metric | Drafts (34) | OWNER (5) | CI gate minimum |
 |---|---|---|---|
 | `retrieval_hit_at_5` | 0.97 | 1.00 | 0.93 |
 | `citation_precision` | 0.98 | 0.88 | 0.95 |
@@ -138,9 +214,9 @@ tuned on them. Details are in [evals/README.md](evals/README.md).
 Each metric covers only the questions it applies to, so the counts differ. The CI gate checks the
 draft results recorded in [evals/results/](evals/results/), because CI cannot call Databricks.
 
-**Faithfulness is report only.** The judge model agreed with the owner's labels on 7 of 10 answers.
-In all three disagreements it passed an answer that the owner failed, so it is too lenient on
-invented details. On nine answers known to be wrong, it scored six at 0.5 or less.
+**Faithfulness is report only.** The judge model agreed with the calibration labels, which were set by
+the owner with AI assistance, on 7 of 10 answers. In all three disagreements it passed an answer
+that was labelled a fail, so it is too lenient on invented details. On nine answers known to be wrong, it scored six at 0.5 or less.
 
 **Retrieval** (share of answerable draft questions where every needed section was found):
 
@@ -164,9 +240,42 @@ smaller model, Gemma 3 12B, now rewrites and reranks, and the main model takes o
 **Known limitations** (phase 4 work):
 
 - **Under-citing on multi-document answers.** The agent often answers correctly but cites only one
-  of the sections it needed. Citation recall on the owner's questions is 0.75.
+  of the sections it needed. Citation recall on the OWNER questions is 0.75.
 - **Judge leniency.** The faithfulness judge passes some answers that add details the sources do not
   contain.
+
+### Analyst agent
+
+One run over 25 draft questions written by Claude Code. The five holdout questions were added after
+the last prompt change, so no prompt change was based on them.
+
+| Metric | Original (20) | Holdout (5) |
+|---|---|---|
+| `sql_result_match` | 1.00 | 1.00 |
+| `definition_used` | 1.00 | 1.00 |
+| `refusal_accuracy` | 1.00 | 1.00 |
+| Questions that needed the retry | 0 | 0 |
+
+### Routing
+
+One run over 20 draft questions written by Claude Code. There are no owner questions yet.
+
+| Metric | Drafts (20) |
+|---|---|
+| `routing_accuracy` | 1.00 (20 of 20) |
+
+**Latency** per question:
+
+| | `route()` | Whole graph |
+|---|---|---|
+| p50 | 1.6 s | 8.9 s |
+| p95 | 4.4 s | 21.2 s |
+
+The whole-graph times leave out questions that the supervisor refused or sent to DataOps, because no
+working agent runs for them.
+
+The CI gate checks these results too: at least 0.95 for `sql_result_match`, `definition_used` and
+`routing_accuracy`, and 0.96 for `refusal_accuracy`.
 
 ## Run it
 
@@ -182,6 +291,7 @@ $env:DATABRICKS_CONFIG_PROFILE = "insureops"
 databricks bundle deploy
 databricks bundle run daily_batch    # adds the next day's batch; use --params days=14 to add more
 databricks bundle run policy_index   # chunks the policy documents and syncs the index
+databricks bundle run semantic_layer # creates the metric views and loads the glossary
 ```
 
 To commit, stage your files and use the helper. It refuses if lint, formatting or a fast test fails:
@@ -190,12 +300,16 @@ To commit, stage your files and use the helper. It refuses if lint, formatting o
 python scripts/commit.py -m "Describe the change"
 ```
 
-To run the Policy agent evaluation:
+To run the agent evaluations:
 
 ```powershell
 pip install -e ".[agent,evals]"
 python evals/run_evals.py rag
+python evals/run_evals.py sql
+python evals/run_evals.py routing
 ```
+
+The Analyst needs a read-only identity first: see [tools/README.md](tools/README.md).
 
 To write sample files locally instead:
 
@@ -211,9 +325,10 @@ python data/generate.py --out data/out --book-start 2026-12-01 --days 14
 | [pipeline/](pipeline/) | Bronze, silver and gold tables, and the quality rules |
 | [resources/](resources/) | Bundle resources: schemas, volume, pipeline, job, app |
 | [rag/](rag/) | Policy document chunking and index sync |
-| [config/](config/) | Search, index and experiment names |
-| [agent/](agent/) | Policy agent, stubs for the other agents, model provider switch |
-| [tools/](tools/) | Policy search tool and Unity Catalog function stubs |
+| [semantic/](semantic/) | Metric views and business glossary |
+| [config/](config/) | Search, index, warehouse and schema names |
+| [agent/](agent/) | Policy and Analyst agents, supervisor graph, model provider switch |
+| [tools/](tools/) | Policy search, read-only SQL, and Unity Catalog function stubs |
 | [app/](app/) | Streamlit app skeleton |
 | [evals/](evals/) | Golden sets, metrics and the MLflow runner |
 | [docs/](docs/) | Policy documents, workspace check, exam map |

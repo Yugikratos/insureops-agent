@@ -24,13 +24,17 @@ and evaluation, a Databricks App is the UI, and Asset Bundles with GitHub Action
 ## Who writes what
 
 Claude Code builds scaffolding, plumbing and infrastructure, and explains its choices in PRs.
-The repository owner writes or reworks these three parts:
+The repository owner decides these three parts:
 
-1. Supervisor routing: `route` in `agent/supervisor.py`
+1. Supervisor routing: `route` in `agent/supervisor.py`. Its definitions were drafted with AI
+   assistance and approved by the repository owner, and Claude Code implemented it. Do not change its
+   definitions or logic without the owner.
 2. DataOps triage reasoning: `agent/agents/dataops.py`
 3. Evaluation design: cases, scorers and thresholds in `evals/`. The owner chose the
-   rag metrics. Questions marked DRAFT await the owner's review. Never write OWNER questions,
-   fill in `human_label`, or create `evals/thresholds.yaml`.
+   rag metrics. Questions marked DRAFT await the owner's review. The five OWNER questions in
+   `rag.yaml` were drafted with AI assistance and reviewed by the owner, and the calibration labels
+   were set by the owner with AI assistance. Do not describe any of these as independently written
+   or unseen. Never invent OWNER questions, fill in `human_label`, or edit `evals/thresholds.yaml`.
 
 Leave the `TODO(owner)` markers in place. Do not fill them in.
 
@@ -56,7 +60,10 @@ databricks bundle validate
 databricks bundle deploy            # dev target
 databricks bundle run daily_batch   # next day's batch, then pipeline
 databricks bundle run policy_index  # chunk policy documents, then sync the AI Search index
+databricks bundle run semantic_layer # metric views and glossary
 python evals/run_evals.py rag       # needs the agent and evals extras
+python evals/run_evals.py sql       # also needs scripts/setup_readonly_principal.py run once
+python evals/run_evals.py routing   # add --graph to run the whole supervisor
 ```
 
 ## Conventions
@@ -67,7 +74,10 @@ python evals/run_evals.py rag       # needs the agent and evals extras
 - Data-quality rules live only in `pipeline/dq_rules.py`. Each issue the generator can inject must
   map to one rule in `ISSUE_TO_RULE`.
 - Expectations must return true or false, never null.
-- Search, index and experiment names live only in `config/rag.yml`.
+- Search, index and experiment names live only in `config/rag.yml`. Warehouse, gold schema and
+  glossary names live only in `config/analyst.yml`.
+- Business definitions live only in `semantic/`: measures in the metric views, terms in the glossary.
+- After every eval run, commit the updated evals/results/ files in the same PR.
 - Try prompt changes on questions outside `evals/golden/rag.yaml`. Use the golden set only to
   measure, and never put its wording into a prompt.
 - The dev target prefixes schemas, so `insureops_bronze` deploys as `dev_insureops_bronze`.

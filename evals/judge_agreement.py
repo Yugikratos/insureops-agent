@@ -1,4 +1,4 @@
-"""Compare the faithfulness judge with human labels in judges/calibration.yaml.
+"""Compare the faithfulness judge with the labels in judges/calibration.yaml.
 
 Label an answer `pass` if the listed chunks support everything it says about the policy, and
 `fail` if they do not. The judge counts as a pass only when it supports every claim.

@@ -10,6 +10,7 @@ PATTERNS = {
         r"(?:dbc-[0-9a-f]{8}-[0-9a-f]{4}|adb-\d{10,})[\w.-]*\.(?:cloud\.databricks|azuredatabricks)"
     ),
     "Databricks token": re.compile(r"\bdapi[0-9a-f]{32}"),
+    "Databricks OAuth secret": re.compile(r"\bdose[0-9a-f]{32}"),
     "Anthropic key": re.compile(r"\bsk-ant-[\w-]{20,}"),
     "GitHub token": re.compile(r"\b(?:gh[opsu]_\w{36}|github_pat_\w{40,})"),
     "email address": re.compile(

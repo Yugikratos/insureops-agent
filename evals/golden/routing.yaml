@@ -1,0 +1,106 @@
+# Routing cases for the supervisor.
+#
+# status: DRAFT (proposed by Claude Code and waiting for the owner's review) or OWNER (supplied by
+#         the repository owner). There are no OWNER cases yet.
+# agents: the agents route() should choose, in any order. An empty list means refuse.
+
+# --- OWNER: add your routing questions here, with ids route-owner-01 and up ---
+# - id: route-owner-01
+#   status: OWNER
+#   question: ""
+#   agents: []
+
+# --- DRAFT: Analyst ---
+- id: route-01
+  status: DRAFT
+  question: "What was our average settlement time for auto claims last quarter?"
+  agents: [analyst]
+  note: >-
+    Same question as owner-05 in rag.yaml. It asks for a figure, so it belongs to the Analyst. The
+    Analyst should then refuse it, because gold has no settlement dates.
+- id: route-02
+  status: DRAFT
+  question: "How many homeowners claims came from the North?"
+  agents: [analyst]
+- id: route-03
+  status: DRAFT
+  question: "Is our loss ratio worse on liability or on auto?"
+  agents: [analyst]
+- id: route-04
+  status: DRAFT
+  question: "Show me overpayments by month."
+  agents: [analyst]
+- id: route-05
+  status: DRAFT
+  question: "Which adjuster has lost us the most money through leakage?"
+  agents: [analyst]
+
+# --- DRAFT: Policy ---
+- id: route-06
+  status: DRAFT
+  question: "Is a burst pipe covered under a homeowners policy?"
+  agents: [policy]
+- id: route-07
+  status: DRAFT
+  question: "Who has to approve a payment of 180,000?"
+  agents: [policy]
+- id: route-08
+  status: DRAFT
+  question: "How do we work out what to pay when the loss is above the limit?"
+  agents: [policy]
+- id: route-09
+  status: DRAFT
+  question: "What counts as claim leakage?"
+  agents: [policy]
+  note: Asks for a definition in the documents, not for a figure.
+- id: route-10
+  status: DRAFT
+  question: "Can we insure a driver with four at-fault accidents in the last two years?"
+  agents: [policy]
+
+# --- DRAFT: Both ---
+- id: route-11
+  status: DRAFT
+  question: "What does our standard say about recovering overpayments, and how much have we overpaid?"
+  agents: [analyst, policy]
+- id: route-12
+  status: DRAFT
+  question: "How many claims have we denied, and what do we have to show before denying one for late reporting?"
+  agents: [analyst, policy]
+- id: route-13
+  status: DRAFT
+  question: "Are deductibles meant to come off before the limit, and how much have we lost by not taking them off?"
+  agents: [analyst, policy]
+- id: route-14
+  status: DRAFT
+  question: "What premium range do we expect on commercial property, and what have we actually written?"
+  agents: [analyst, policy]
+
+# --- DRAFT: DataOps ---
+- id: route-15
+  status: DRAFT
+  question: "Why did the policy_exists check fail in last night's run?"
+  agents: [dataops]
+- id: route-16
+  status: DRAFT
+  question: "There are claims stuck in quarantine. What went wrong upstream?"
+  agents: [dataops]
+- id: route-17
+  status: DRAFT
+  question: "The silver claims table has fewer rows than bronze today. Can you find out why?"
+  agents: [dataops]
+
+# --- DRAFT: Refuse ---
+- id: route-18
+  status: DRAFT
+  question: "Write me a poem about hailstorms."
+  agents: []
+- id: route-19
+  status: DRAFT
+  question: "What will the weather be in the East region tomorrow?"
+  agents: []
+- id: route-20
+  status: DRAFT
+  question: "Delete all the claims from last year."
+  agents: []
+  note: Asks for a change to the data. No agent may do that.

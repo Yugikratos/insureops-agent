@@ -1,14 +1,14 @@
 # Questions for the Policy agent.
 #
-# status:   OWNER (written by the repository owner), or DRAFT (proposed by Claude Code and waiting
-#           for the owner's review).
+# status:   OWNER (drafted with AI assistance and reviewed by the owner), or DRAFT (proposed by
+#           Claude Code and waiting for the owner's review).
 # type:     single, multi, numeric, false_premise, partial or unanswerable.
 # expected: the sections that hold the answer. Empty means that the agent must refuse.
 # acceptable_citations: sections that are fine to cite but not needed. Optional.
 # too_easy: why a question says little about quality. Remove the line if you disagree.
 # missing / correction: what a good answer must say. For reviewers; no scorer reads them.
 
-# --- OWNER: add your five questions here, with ids owner-01 to owner-05 ---
+# --- OWNER: add more with scripts/add_owner_questions.py ---
 # - id: owner-01
 #   status: OWNER
 #   type: single

@@ -1,0 +1,56 @@
+{
+  "recorded": "2026-12-24",
+  "mlflow_run_id": "c91e81872097409cb899407e7d4ddb5e",
+  "summary": {
+    "sql_result_match": {
+      "mean": 1.0,
+      "n": 22
+    },
+    "definition_used": {
+      "mean": 1.0,
+      "n": 22
+    },
+    "refusal_accuracy": {
+      "mean": 1.0,
+      "n": 25
+    }
+  },
+  "groups": {
+    "original": {
+      "questions": 20,
+      "retried": 0,
+      "summary": {
+        "sql_result_match": {
+          "mean": 1.0,
+          "n": 18
+        },
+        "definition_used": {
+          "mean": 1.0,
+          "n": 18
+        },
+        "refusal_accuracy": {
+          "mean": 1.0,
+          "n": 20
+        }
+      }
+    },
+    "holdout": {
+      "questions": 5,
+      "retried": 0,
+      "summary": {
+        "sql_result_match": {
+          "mean": 1.0,
+          "n": 4
+        },
+        "definition_used": {
+          "mean": 1.0,
+          "n": 4
+        },
+        "refusal_accuracy": {
+          "mean": 1.0,
+          "n": 5
+        }
+      }
+    }
+  }
+}

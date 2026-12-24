@@ -1,0 +1,32 @@
+{
+  "recorded": "2026-12-24",
+  "mlflow_run_id": "959eb9d90762466490a09f340a428275",
+  "summary": {
+    "routing_accuracy": {
+      "mean": 1.0,
+      "n": 20
+    }
+  },
+  "groups": {
+    "DRAFT": {
+      "routing_accuracy": {
+        "mean": 1.0,
+        "n": 20
+      }
+    },
+    "OWNER": {}
+  },
+  "latency_seconds": {
+    "route": {
+      "p50": 1.6,
+      "p95": 4.4,
+      "n": 19
+    },
+    "graph": {
+      "p50": 8.9,
+      "p95": 21.2,
+      "n": 14
+    }
+  },
+  "wrong_routes": []
+}

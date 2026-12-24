@@ -54,6 +54,30 @@ class RagSettings:
     mlflow_experiment: str
 
 
+ANALYST_CONFIG = RAG_CONFIG.parent / "analyst.yml"
+
+
+@dataclass(frozen=True)
+class AnalystSettings:
+    sql_warehouse: str
+    gold_schema: str
+    glossary_table: str
+
+
+@lru_cache(maxsize=1)
+def analyst_settings() -> AnalystSettings:
+    variables = yaml.safe_load(ANALYST_CONFIG.read_text(encoding="utf-8"))["variables"]
+    return AnalystSettings(
+        **{name: variables[name]["default"] for name in AnalystSettings.__dataclass_fields__}
+    )
+
+
+def readonly_profile(env: Mapping[str, str] | None = None) -> str:
+    """CLI profile of the read-only service principal (see scripts/setup_readonly_principal.py)."""
+    env = os.environ if env is None else env
+    return env.get("DATABRICKS_READONLY_PROFILE") or "insureops-readonly"
+
+
 @lru_cache(maxsize=1)
 def rag_settings() -> RagSettings:
     """Read the names from the same file the bundle uses, so they cannot drift apart."""

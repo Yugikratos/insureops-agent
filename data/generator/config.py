@@ -34,7 +34,7 @@ class IssueLimits:
 class GeneratorConfig:
     seed: int = 42
     customers_per_day: int = 200
-    policies_per_day: int = 300
+    policies_per_day: int = 1200
     claims_per_day: int = 400
     issues: IssueLimits = field(default_factory=IssueLimits)
 

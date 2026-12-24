@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
-from typing import Literal, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 AgentName = Literal["analyst", "policy", "dataops"]
 
 
+class RoutePlan(TypedDict):
+    agents: list[AgentName]
+    reason: str
+
+
+def merge_results(left: dict, right: dict) -> dict:
+    """Let agents that run in parallel each add their own result."""
+    return {**(left or {}), **(right or {})}
+
+
 class AgentState(TypedDict, total=False):
     request: str
-    next_agent: AgentName
+    plan: RoutePlan
+    # Each agent's full structured output, by agent name.
+    results: Annotated[dict[str, dict], merge_results]
     answer: str
-    citations: list[dict]
-    missing_info: list[str]
     refused: bool
-    retrieval_signal: dict
-    proposed_fix_sql: str

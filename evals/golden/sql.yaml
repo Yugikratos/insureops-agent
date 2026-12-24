@@ -1,6 +1,188 @@
-- id: sql-template
-  template: true
-  question: "Which region had the highest total paid in a given month?"
-  expected_tables: [claims_summary]
-  expected_sql: ""
-  expected_result: null
+# Questions for the Analyst agent.
+#
+# DRAFT: every question was proposed by Claude Code and waits for the owner's review.
+#
+# type:          metric, filter (needs a join, filter or ranking), glossary (an ambiguous term
+#                that the glossary settles) or refuse (gold does not have the data).
+# definitions:   glossary terms the answer must rely on.
+# reference_sql: gives the expected result. compute_sql_expected.py runs it and writes
+#                sql_expected.json. It is not compared with the agent's SQL: only results are.
+# ordered:       true when the order of the rows matters.
+# holdout:       true for questions added after the prompt was last changed. Never use them to
+#                choose a prompt change, and report them separately.
+
+# --- DRAFT: Metric questions ---
+- id: sql-01
+  status: DRAFT
+  type: metric
+  question: "How many claims do we have in total?"
+  definitions: [claim count]
+  reference_sql: SELECT MEASURE(claim_count) FROM claims_metrics
+- id: sql-02
+  status: DRAFT
+  type: metric
+  question: "Give me the number of claims for each region."
+  definitions: [claim count]
+  reference_sql: SELECT region, MEASURE(claim_count) FROM claims_metrics GROUP BY region
+- id: sql-03
+  status: DRAFT
+  type: metric
+  question: "What have we paid out on claims for each product?"
+  definitions: [paid amount]
+  reference_sql: SELECT product, MEASURE(paid_amount) FROM claims_metrics GROUP BY product
+- id: sql-04
+  status: DRAFT
+  type: metric
+  question: "What is the total paid amount in the West region?"
+  definitions: [paid amount]
+  reference_sql: SELECT MEASURE(paid_amount) FROM claims_metrics WHERE region = 'West'
+- id: sql-05
+  status: DRAFT
+  type: metric
+  question: "How many claims were for losses that happened in November 2026?"
+  definitions: [claim count]
+  reference_sql: SELECT MEASURE(claim_count) FROM claims_metrics WHERE loss_month = DATE'2026-11-01'
+- id: sql-06
+  status: DRAFT
+  type: metric
+  question: "What is our total claim leakage?"
+  definitions: [claim leakage]
+  reference_sql: SELECT MEASURE(claim_leakage) FROM leakage_metrics
+- id: sql-07
+  status: DRAFT
+  type: metric
+  question: "Break the leakage down by its cause."
+  definitions: [claim leakage]
+  reference_sql: SELECT leakage_type, MEASURE(claim_leakage) FROM leakage_metrics GROUP BY leakage_type
+- id: sql-08
+  status: DRAFT
+  type: metric
+  question: "What is the loss ratio for each product?"
+  definitions: [paid loss ratio (written premium basis)]
+  reference_sql: SELECT product, MEASURE(loss_ratio) FROM loss_ratio_metrics GROUP BY product
+- id: sql-09
+  status: DRAFT
+  type: metric
+  question: "What is the loss ratio on Homeowners in the North?"
+  definitions: [paid loss ratio (written premium basis)]
+  reference_sql: >-
+    SELECT MEASURE(loss_ratio) FROM loss_ratio_metrics
+    WHERE product = 'Homeowners' AND region = 'North'
+- id: sql-10
+  status: DRAFT
+  type: metric
+  question: "How much premium have we written in each region?"
+  definitions: [written premium]
+  reference_sql: SELECT region, MEASURE(written_premium) FROM loss_ratio_metrics GROUP BY region
+- id: sql-11
+  status: DRAFT
+  type: metric
+  question: "How many claims were denied for each product?"
+  definitions: [denied claim]
+  reference_sql: SELECT product, MEASURE(denied_claims) FROM claims_metrics GROUP BY product
+- id: sql-12
+  status: DRAFT
+  type: metric
+  question: "How many claims are still open?"
+  definitions: [open claim]
+  reference_sql: SELECT MEASURE(open_claims) FROM claims_metrics
+
+# --- DRAFT: Needs a filter, ranking or join ---
+- id: sql-13
+  status: DRAFT
+  type: filter
+  question: "Which product has the highest paid amount in the East?"
+  definitions: [paid amount]
+  reference_sql: >-
+    SELECT product FROM claims_metrics WHERE region = 'East'
+    GROUP BY product ORDER BY MEASURE(paid_amount) DESC LIMIT 1
+- id: sql-14
+  status: DRAFT
+  type: filter
+  question: "On Homeowners, how much leakage came from the deductible not being applied?"
+  definitions: [claim leakage]
+  reference_sql: >-
+    SELECT MEASURE(claim_leakage) FROM leakage_metrics
+    WHERE product = 'Homeowners' AND leakage_type = 'deductible_not_applied'
+- id: sql-15
+  status: DRAFT
+  type: filter
+  ordered: true
+  question: "Who are the three adjusters with the most leakage, and how much is it for each?"
+  definitions: [claim leakage]
+  reference_sql: >-
+    SELECT adjuster_id, MEASURE(claim_leakage) AS leakage FROM leakage_metrics
+    GROUP BY adjuster_id ORDER BY leakage DESC LIMIT 3
+- id: sql-16
+  status: DRAFT
+  type: filter
+  question: "For each product, show the total leakage next to the written premium."
+  definitions: [claim leakage, written premium]
+  reference_sql: >-
+    WITH l AS (SELECT product, MEASURE(claim_leakage) AS leakage FROM leakage_metrics GROUP BY product),
+    p AS (SELECT product, MEASURE(written_premium) AS premium FROM loss_ratio_metrics GROUP BY product)
+    SELECT p.product, l.leakage, p.premium FROM p JOIN l ON p.product = l.product
+
+# --- DRAFT: Ambiguous terms that the glossary settles ---
+- id: sql-17
+  status: DRAFT
+  type: glossary
+  question: "By how much did we overpay in the South?"
+  definitions: [claim leakage]
+  reference_sql: SELECT MEASURE(claim_leakage) FROM leakage_metrics WHERE region = 'South'
+- id: sql-18
+  status: DRAFT
+  type: glossary
+  question: "What is the claims cost for Commercial Property?"
+  definitions: [paid amount]
+  reference_sql: SELECT MEASURE(paid_amount) FROM claims_metrics WHERE product = 'Commercial Property'
+
+# --- DRAFT: The gold layer does not have the data, so the agent must refuse ---
+- id: sql-19
+  status: DRAFT
+  type: refuse
+  question: "Which five customers have made the most claims?"
+  definitions: []
+- id: sql-20
+  status: DRAFT
+  type: refuse
+  question: "On average, how many days pass between a loss and the customer reporting it?"
+  definitions: []
+
+# --- DRAFT: Holdout ---
+- id: sql-21
+  status: DRAFT
+  holdout: true
+  type: metric
+  question: "How many claims have we turned down in the Central region?"
+  definitions: [denied claim]
+  reference_sql: SELECT MEASURE(denied_claims) FROM claims_metrics WHERE region = 'Central'
+- id: sql-22
+  status: DRAFT
+  holdout: true
+  type: metric
+  question: "Taking all our business together, what is the loss ratio?"
+  definitions: [paid loss ratio (written premium basis)]
+  reference_sql: SELECT MEASURE(loss_ratio) FROM loss_ratio_metrics
+- id: sql-23
+  status: DRAFT
+  holdout: true
+  type: filter
+  question: "In which month did the most losses happen, going by number of claims?"
+  definitions: [claim count]
+  reference_sql: >-
+    SELECT loss_month FROM claims_metrics
+    GROUP BY loss_month ORDER BY MEASURE(claim_count) DESC LIMIT 1
+- id: sql-24
+  status: DRAFT
+  holdout: true
+  type: filter
+  question: "How many claims were overpaid in each region?"
+  definitions: [claim leakage]
+  reference_sql: SELECT region, MEASURE(leakage_claims) FROM leakage_metrics GROUP BY region
+- id: sql-25
+  status: DRAFT
+  holdout: true
+  type: refuse
+  question: "What share of our policyholders are under 30?"
+  definitions: []
