@@ -54,6 +54,14 @@ ALLOWED_FUNCTIONS = {
 }
 # Functions that sqlglot has no type for, by name.
 ALLOWED_NAMES = {"measure", "mean", "make_date", "date_part"}
+# Syntax that calls something without looking like a function. TRANSFORM ... USING runs an
+# operating-system command. The others are written out as calls that are not on the list.
+REJECTED_SYNTAX = (
+    exp.QueryTransform,
+    exp.AtTimeZone,
+    exp.BitwiseLeftShift,
+    exp.BitwiseRightShift,
+)
 NUMERIC_TYPES = {"BYTE", "SHORT", "INT", "LONG", "FLOAT", "DOUBLE", "DECIMAL"}
 
 
@@ -87,9 +95,8 @@ def _reject_function(node: exp.Expression) -> None:
     )
 
 
-def check_query(sql: str, gold_schema: str | None = None) -> str:
-    """Return the query as it will run, or raise QueryRejected with the reason."""
-    gold = (gold_schema or analyst_settings().gold_schema).lower()
+def _parse_select(sql: str, gold: str) -> exp.Select:
+    """Parse a query and check every part of it."""
     catalog, schema = gold.split(".")
     try:
         parsed = sqlglot.parse(sql, read=DIALECT)
@@ -106,6 +113,10 @@ def check_query(sql: str, gold_schema: str | None = None) -> str:
     for node in query.walk():
         if isinstance(node, (exp.DML, exp.DDL, exp.Command, exp.Into)):
             raise QueryRejected(f"The query contains a {node.key.upper()}, which is not allowed.")
+        if isinstance(node, REJECTED_SYNTAX):
+            raise QueryRejected(f"{node.sql(dialect=DIALECT)[:60]!r} is not allowed.")
+        if isinstance(node, exp.CTE) and not isinstance(node.this, exp.Query):
+            raise QueryRejected("A WITH clause may contain only SELECT queries.")
         if isinstance(node, (exp.Parameter, exp.Placeholder)):
             raise QueryRejected("Write values into the query. Parameters are not allowed.")
         # A function from a schema, such as system.ai.python_exec, is never allowed.
@@ -134,9 +145,23 @@ def check_query(sql: str, gold_schema: str | None = None) -> str:
         if where != gold:
             raise QueryRejected(f"Only tables in {gold} are allowed, not {where}.{name}.")
 
+    return query
+
+
+def check_query(sql: str, gold_schema: str | None = None) -> str:
+    """Return the query as it will run, or raise QueryRejected with the reason.
+
+    The generated SQL is checked again, because sqlglot can write some syntax as a function call
+    that was not in the original, and only the generated SQL is ever sent.
+    """
+    gold = (gold_schema or analyst_settings().gold_schema).lower()
+    query = _parse_select(sql, gold)
     if query.args.get("limit") is None:
         query = query.limit(LIMIT)
-    return query.sql(dialect=DIALECT)
+    final = query.sql(dialect=DIALECT)
+    if _parse_select(final, gold).sql(dialect=DIALECT) != final:
+        raise QueryRejected("The query could not be checked reliably. Write it more simply.")
+    return final
 
 
 @lru_cache(maxsize=1)

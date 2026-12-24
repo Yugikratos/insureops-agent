@@ -185,6 +185,11 @@ risky function, and Databricks keeps adding new ones. The allowlist holds the ag
 maths, conditional, cast and window functions that the Analyst needs, plus `MEASURE`. Anything else is
 rejected by name, so the agent can correct its query on the retry.
 
+A second review then tested the allowlist. `SELECT TRANSFORM(...) USING '<command>'`, which runs an
+operating-system command, passed because the parsing library does not treat it as a function. The
+warehouse refused to run it. The parser now rejects it, and runs every check again on the SQL it
+generates, because that is what is actually sent.
+
 ## Evaluation
 
 Details of every metric are in [evals/README.md](evals/README.md).

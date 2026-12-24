@@ -50,7 +50,7 @@ def test_allowed(sql):
         (f"SELECT 1 FROM {VIEW}; DROP TABLE {GOLD}.claims_summary", "exactly one"),
         (f"SELECT 1 FROM {VIEW} -- comment\n; DELETE FROM {GOLD}.x", "exactly one"),
         (f"SELECT 1 FROM {VIEW} /* hide */; /* */ DROP TABLE {GOLD}.x", "exactly one"),
-        (f"WITH a AS (INSERT INTO {GOLD}.x VALUES (1)) SELECT * FROM a", "INSERT"),
+        (f"WITH a AS (INSERT INTO {GOLD}.x VALUES (1)) SELECT * FROM a", "WITH clause"),
         (f"SELECT * INTO {GOLD}.copy FROM {GOLD}.claims_summary", "INTO"),
         ("SELECT * FROM workspace.dev_insureops_silver.claims", "Only tables in"),
         ("SELECT * FROM workspace.dev_insureops_bronze.claims", "Only tables in"),
@@ -127,6 +127,27 @@ PYTHON = "function system.ai.python_exec is not allowed"
 def test_python_exec_is_rejected_everywhere_by_name(query, call):
     with pytest.raises(QueryRejected, match=PYTHON):
         check(query.format(call=call, view=VIEW))
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT TRANSFORM(region) USING 'cat' AS (x) FROM {view}",
+        "SELECT x FROM (SELECT TRANSFORM(region) USING 'python x.py' AS (x) FROM {view}) s",
+        "WITH a AS (SELECT TRANSFORM(region) USING 'bash x' AS (x) FROM {view}) SELECT x FROM a",
+        "WITH a AS (DROP TABLE claims_summary) SELECT * FROM a",
+        "WITH a AS (REFRESH TABLE claims_summary) SELECT * FROM a",
+        "WITH a AS (USE SCHEMA other) SELECT * FROM a",
+        "WITH a AS (KILL 1) SELECT * FROM a",
+        "SELECT CAST(region AS JSON) FROM {view}",
+        "SELECT loss_month AT TIME ZONE 'UTC' FROM {view}",
+        "SELECT claim_count << 1 FROM {view}",
+        "SELECT AS STRUCT 1 FROM {view}",
+    ],
+)
+def test_syntax_that_hides_a_call_or_a_statement_is_rejected(sql):
+    with pytest.raises(QueryRejected):
+        check(sql.format(view=VIEW))
 
 
 def test_python_exec_as_a_table_is_rejected():
