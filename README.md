@@ -152,7 +152,8 @@ changes data.
 4. Otherwise one model call reads the evidence and lists every known cause that fits. If two causes fit,
    or none does, the answer is again "not enough evidence".
 5. Code checks each claim against the tool result it points to, and drops claims whose figures are not
-   there. The proposed SQL is parsed, never run.
+   there. The proposed SQL is parsed, never run. If it removes rows, or uses a name or path that the
+   evidence does not show, the report says so.
 6. A report with a fix is saved as pending. Only a person can approve it, and only approval opens a
    GitHub issue.
 

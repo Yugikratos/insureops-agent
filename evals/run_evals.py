@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
+import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable
@@ -28,6 +29,8 @@ import yaml
 
 GOLDEN = Path(__file__).parent / "golden"
 SUITES = ("sql", "rag", "routing", "triage")
+# Seconds to wait before repeating a triage tool call that failed.
+OUTAGE_PAUSES = (30, 60, 120, 240, 240)
 
 
 def load_cases(suite: str) -> list[dict]:
@@ -336,17 +339,39 @@ def run_routing(graph: bool = False) -> dict:
 
 
 def run_triage() -> dict:
-    """Score the DataOps agent on the scenarios. Nothing is saved as a proposal."""
+    """Score the DataOps agent on the scenarios. Nothing is saved as a proposal.
+
+    The managed tool server is sometimes unreachable for minutes, and a missing answer looks just
+    like a correct refusal. So a failed tool call is repeated after a pause, which cannot change a
+    diagnosis because the recorded evidence is fixed. If it still fails, no results are saved.
+    """
     import mlflow
 
     from agent.agents import dataops
+    from agent.mcp_client import ToolError
     from agent.settings import LLMSettings
     from triage_scorers import NOT_ENOUGH, TRIAGE_METRICS, score_triage
 
     use_experiment()
     cases = load_cases("triage")
+    call_tool, tool_errors = dataops.call_tool, []
+
+    def watched_call(tool: str, **arguments) -> list[dict]:
+        for pause in (*OUTAGE_PAUSES, None):
+            try:
+                return call_tool(tool, **arguments)
+            except ToolError as error:
+                print(f"{tool} failed: {error}", file=sys.stderr, flush=True)
+                if pause is None:
+                    tool_errors.append(f"{tool}: {error}")
+                    raise
+            time.sleep(pause)
+
+    dataops.call_tool = watched_call
 
     def run_case(case: dict) -> dict:
+        if tool_errors:
+            raise SystemExit(f"Stopped, nothing recorded. {tool_errors[0]}")
         # Only the run is given: finding the failed rule is part of the task.
         report, evidence = dataops.triage_with_evidence(case["run_id"])
         trace_id = mlflow.get_last_active_trace_id(thread_local=True)
@@ -363,6 +388,8 @@ def run_triage() -> dict:
         mlflow.log_artifact(str(GOLDEN / "triage.yaml"))
         with ThreadPoolExecutor(3) as pool:
             rows = list(pool.map(run_case, cases))
+        if tool_errors:
+            raise SystemExit(f"Stopped, nothing recorded. {tool_errors[0]}")
         summary = summarise(rows, TRIAGE_METRICS)
         groups = {
             name: summarise(

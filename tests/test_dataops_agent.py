@@ -24,7 +24,7 @@ from agent.safe_text import plain_sql
 SILVER = "workspace.dev_insureops_silver.claims"
 BRONZE = "workspace.dev_insureops_bronze.claims"
 GOLD = "workspace.dev_insureops_gold.claims_summary"
-SQL = f"DELETE FROM {BRONZE}\nWHERE\n  batch_date = '2026-12-06'"
+SQL = f"UPDATE {SILVER} SET claim_id = 'x'\nWHERE\n  batch_date = '2026-12-06'"
 
 
 def failure(rule="claim_not_duplicate", **changes):
@@ -395,3 +395,45 @@ def test_run_saves_nothing_without_sql(lab, monkeypatch):
     lab.tools["get_dq_failures"] = []
     reply = dataops.run({"request": "What went wrong?"})
     assert reply["answer"] == "No check failed in this run. Nothing has been changed."
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        f"DELETE FROM {BRONZE} WHERE batch_date = '2026-12-06'",
+        f"CREATE OR REPLACE TABLE {BRONZE} AS SELECT DISTINCT * FROM {BRONZE}",
+        f"INSERT OVERWRITE {BRONZE} SELECT DISTINCT * FROM {BRONZE}",
+        f"TRUNCATE TABLE {BRONZE}",
+        f"DROP TABLE {BRONZE}",
+        f"MERGE INTO {BRONZE} t USING {SILVER} s ON t.claim_id = s.claim_id "
+        "WHEN MATCHED THEN DELETE",
+    ],
+)
+def test_a_fix_that_removes_rows_needs_a_person(lab, sql):
+    lab.reply = diagnosis(proposed_sql=sql)
+    report = dataops.triage()
+    assert report.needs_human and "removes or replaces existing rows" in report.confidence_reason
+
+
+# The first three are what the model wrote for development scenarios.
+@pytest.mark.parametrize(
+    ("sql", "guessed"),
+    [
+        (
+            "WITH d AS (SELECT claim_id, row_number() OVER (PARTITION BY claim_id ORDER BY "
+            f"_ingest_timestamp) AS rn FROM {BRONZE}) DELETE FROM {BRONZE} WHERE claim_id IN "
+            "(SELECT claim_id FROM d WHERE rn > 1)",
+            "_ingest_timestamp",
+        ),
+        (f"INSERT INTO {BRONZE} SELECT * FROM csv.`/path/to/claims.csv`", "/path/to/claims.csv"),
+        (f"COPY INTO {BRONZE} FROM 'dbfs:/path/to/x.csv' FILEFORMAT = CSV", "dbfs:/path/to/x.csv"),
+        ("UPDATE workspace.other.claims SET claim_id = 'x'", "workspace.other.claims"),
+        (f"UPDATE {SILVER} SET made_up = 1", "made_up"),
+    ],
+)
+def test_guessed_names_in_the_sql_are_pointed_out(lab, sql, guessed):
+    lab.reply = diagnosis(proposed_sql=sql)
+    report = dataops.triage()
+    assert report.needs_human and report.proposed_sql
+    assert "the evidence does not show" in report.confidence_reason
+    assert guessed in report.confidence_reason

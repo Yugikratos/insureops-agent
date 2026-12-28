@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from agent.llm import get_chat_model
 from agent.mcp_client import ToolError, call_tool
-from agent.safe_text import plain_sql, visible
+from agent.safe_text import names_not_in, plain_sql, removes_rows, visible
 from agent.settings import LLMSettings
 from agent.state import AgentState
 
@@ -95,7 +95,9 @@ none fits. Do not pick a favourite: a person decides when it is unclear.
 3. upstream_table: the full name of the table where the value first went wrong, copied from the \
 evidence. This is the raw table if the raw value was already wrong or missing.
 4. proposed_sql: one Databricks SQL statement that a person could run to repair our tables, using \
-table names from the evidence. Leave it empty if SQL cannot fix the cause. It is never run for you.
+table and column names from the evidence. When you remove duplicates, keep one copy of each row. \
+Never guess a name or a file path: leave this empty if you would have to, or if SQL cannot fix the \
+cause. It is never run for you.
 5. confidence_reason: one or two sentences on why the evidence supports this cause and not the \
 others. Name the evidence_ids you rely on.
 
@@ -267,6 +269,16 @@ def check_reason(reason: str, kept: list[ReportedClaim], items: list[Evidence]) 
     return f"The cause rests on the claims above, from {', '.join(ids)}."
 
 
+def check_sql(sql: str, items: list[Evidence]) -> str:
+    """What a person must check in the proposed SQL, or an empty string."""
+    problems = []
+    if guessed := names_not_in(sql, "\n".join(map(render, items))):
+        problems.append(f"the evidence does not show {', '.join(guessed)}")
+    if removes_rows(sql):
+        problems.append("it removes or replaces existing rows")
+    return f"Check the SQL first: {', and '.join(problems)}." if problems else ""
+
+
 def table_names(failure: dict, lineage: list[dict]) -> dict[str, str]:
     names = [failure.get("checked_table"), *(row.get("table_name") for row in lineage)]
     return {name.lower(): name for name in names if name}
@@ -393,6 +405,8 @@ def _investigate(
     names = table_names(failure, lineage)
     upstream = names.get(draft.upstream_table.replace("`", "").strip().lower(), "")
     sql = plain_sql(draft.proposed_sql)
+    warning = check_sql(sql, found.items) if sql else ""
+    reason = check_reason(draft.confidence_reason, claims, found.items)
     report = TriageReport(
         failed_rule=failure["rule"],
         root_cause=cause.value,
@@ -400,8 +414,8 @@ def _investigate(
         upstream_table=upstream,
         affected_gold_tables=gold_tables(lineage),
         proposed_sql=sql,
-        confidence_reason=check_reason(draft.confidence_reason, claims, found.items),
-        needs_human=CAUSE_TEXT[cause][1] or not sql or not upstream,
+        confidence_reason=f"{reason} {warning}".strip(),
+        needs_human=CAUSE_TEXT[cause][1] or not sql or not upstream or bool(warning),
     )
     return report, run_id
 

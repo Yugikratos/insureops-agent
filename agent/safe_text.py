@@ -88,3 +88,27 @@ def sql_action(sql: str) -> str:
         return sqlglot.parse_one(sql, read=DIALECT).key.upper()
     except sqlglot.errors.SqlglotError:
         return "UNKNOWN"
+
+
+def names_not_in(sql: str, text: str) -> list[str]:
+    """Tables, columns and paths that the SQL uses but the text does not show."""
+    tree = sqlglot.parse_one(sql, read=DIALECT)
+    made_here = {a.alias.lower() for a in tree.find_all(exp.Alias, exp.CTE, exp.Subquery)}
+    names = [t.sql(dialect=DIALECT, comments=False) for t in tree.find_all(exp.Table) if t.db]
+    names += [c.name for c in tree.find_all(exp.Column) if c.name.lower() not in made_here]
+    names += [s.name for s in tree.find_all(exp.Literal) if s.is_string and "/" in s.name]
+    # An alias after a table name is not part of the name.
+    names = [re.split(r"\s+AS\s+", n)[0].replace("`", "") for n in names]
+    words = text.lower()
+    shown = lambda n: re.search(rf"(?<![\w]){re.escape(n.lower())}(?![\w])", words)  # noqa: E731
+    return [n for n in dict.fromkeys(names) if n and not shown(n)]
+
+
+def removes_rows(sql: str) -> bool:
+    """Whether the statement deletes rows or replaces a table's contents."""
+    tree = sqlglot.parse_one(sql, read=DIALECT)
+    if tree.find(exp.Delete, exp.Drop, exp.TruncateTable):
+        return True
+    if isinstance(tree, exp.Merge):
+        return "DELETE" in sql.upper()
+    return bool(tree.args.get("replace") or tree.args.get("overwrite"))

@@ -55,7 +55,9 @@ def test_committed_minimums_match_the_proposal():
         return {(s, m): (r["minimum"], r["gate"]) for s in suites for m, r in suites[s].items()}
 
     approved = rules(THRESHOLDS)
-    assert approved == rules(THRESHOLDS.parent / "thresholds.proposed.yaml")
+    proposed = rules(THRESHOLDS.parent / "thresholds.proposed.yaml")
+    # A new suite waits in the proposal until the owner approves it.
+    assert approved == {key: rule for key, rule in proposed.items() if key[0] in SUITES}
     assert {suite for suite, _ in approved} == set(SUITES)
     assert {metric for (_, metric), (_, gate) in approved.items() if not gate} == {
         "faithfulness",
