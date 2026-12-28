@@ -20,9 +20,11 @@ from functools import lru_cache
 
 from pydantic import BaseModel
 
-from agent.settings import analyst_settings, dataops_settings
+from agent.settings import analyst_settings, dataops_settings, profile_client
 
 TABLE = f"{dataops_settings().ops_schema}.triage_proposals"
+RUNS = f"{dataops_settings().ops_schema}.dq_runs"
+OPEN = "status IN ('pending', 'approving', 'approval_failed', 'approved')"
 COLUMNS = (
     "proposal_id",
     "created_at",
@@ -80,12 +82,13 @@ def _to_json(value: object) -> str:
 
 @lru_cache(maxsize=1)
 def _client():
-    from databricks.sdk import WorkspaceClient
-
     profile = os.environ.get("DATABRICKS_CONFIG_PROFILE")
     if not profile:
         raise StoreError("Set DATABRICKS_CONFIG_PROFILE to your own CLI profile first.")
-    w = WorkspaceClient(profile=profile)
+    try:
+        w = profile_client(profile)
+    except RuntimeError as error:
+        raise StoreError(str(error)) from None
     name = analyst_settings().sql_warehouse
     return w, next(x.id for x in w.warehouses.list() if x.name == name)
 
@@ -129,12 +132,19 @@ def create_table_sql() -> str:
 def save_pending(report: BaseModel | dict, evidence: object, run_id: str) -> str:
     """Save a proposal for review and return its id.
 
-    The status is always pending, whatever the report says. The id comes from the run and the
-    content, so saving the same proposal again changes nothing and returns the same id.
+    The status is always pending, whatever the report says. A failure that already has a
+    proposal which nobody rejected keeps that one, so asking again does not pile up copies.
+    Test scenarios are refused, so they can never become a real issue.
     """
     if not run_id:
         raise ValueError("run_id must not be empty")
+    if not is_real_run(run_id):
+        raise ValueError("Only a recorded, real pipeline run can have a proposal")
     report_json, evidence_json = _to_json(report), _to_json(evidence)
+    rule = json.loads(report_json).get("failed_rule")
+    for earlier in _select(f"run_id = :run_id AND {OPEN}", run_id=run_id):
+        if json.loads(earlier.report).get("failed_rule") == rule:
+            return earlier.proposal_id
     if len(report_json) + len(evidence_json) > MAX_CONTENT:
         raise ValueError(f"The proposal is longer than {MAX_CONTENT} characters")
     content_hash = hash_content(report_json, evidence_json)
@@ -159,6 +169,14 @@ def _select(where: str, **values: str) -> list[Proposal]:
     columns = ", ".join(f"CAST({c} AS STRING)" for c in COLUMNS)
     rows = _run(f"SELECT {columns} FROM {TABLE} WHERE {where} ORDER BY created_at", **values)
     return [Proposal(**dict(zip(COLUMNS, row, strict=True))) for row in rows]
+
+
+def is_real_run(run_id: str) -> bool:
+    """Whether this is a recorded run of the real pipeline, and not a test scenario."""
+    rows = _run(
+        f"SELECT count(*) FROM {RUNS} WHERE run_id = :run_id AND NOT simulated", run_id=run_id
+    )
+    return _changed(rows)
 
 
 def list_pending() -> list[Proposal]:
@@ -192,6 +210,7 @@ def begin_approval(proposal_id: str, content_hash: str) -> bool:
         _run(
             f"UPDATE {TABLE} SET status = 'approving', decided_at = current_timestamp(), "
             f"decision_reason = NULL WHERE {_SAME_CONTENT} AND "
+            f"run_id IN (SELECT run_id FROM {RUNS} WHERE NOT simulated) AND "
             "(status IN ('pending', 'approval_failed') OR (status = 'approving' AND "
             f"decided_at < current_timestamp() - INTERVAL {STALE_MINUTES} MINUTES))",
             proposal_id=proposal_id,

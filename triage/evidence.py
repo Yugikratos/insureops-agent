@@ -26,6 +26,7 @@ SHOWN = (
     "assessed_amount",
     "paid_amount",
 )
+MAX_CELL = 200
 IDS = {"customers": "customer_id", "policies": "policy_id", "claims": "claim_id"}
 
 RUNS = (
@@ -50,6 +51,16 @@ def short_path(column: str):
     return F.regexp_extract(column, r"([^/]+/batch_date=[^/]+/[^/]+)$", 1)
 
 
+def shown_row():
+    """The columns worth comparing, as JSON.
+
+    Each value is cut on its own, so that one very long value cannot push the others out of the
+    part that the agent sees.
+    """
+    cells = [F.left(F.col(c).cast("string"), F.lit(MAX_CELL)).alias(c) for c in SHOWN]
+    return F.to_json(F.struct(*cells), {"ignoreNullFields": "false"})
+
+
 def row_failures(silver: DataFrame, bronze: DataFrame) -> DataFrame:
     """One row per claim and rule it fails, with the same claim as it arrived.
 
@@ -59,12 +70,12 @@ def row_failures(silver: DataFrame, bronze: DataFrame) -> DataFrame:
     copy = Window.partitionBy("run_id", "rule", "claim_id", "_source_file").orderBy(F.lit(1))
     failed = (
         silver.withColumn("rule", F.explode(F.expr(rules.failed_rules(ROW_RULES))))
-        .withColumn("silver_row", F.to_json(F.struct(*SHOWN), {"ignoreNullFields": "false"}))
+        .withColumn("silver_row", shown_row())
         .withColumn("copy", F.row_number().over(copy))
         .select("run_id", "rule", "claim_id", "batch_date", "_source_file", "silver_row", "copy")
     )
     raw = bronze.groupBy("run_id", "claim_id", "_source_file").agg(
-        F.first(F.to_json(F.struct(*SHOWN), {"ignoreNullFields": "false"})).alias("raw_row"),
+        F.first(shown_row()).alias("raw_row"),
         F.count("*").alias("copies_loaded_from_file"),
     )
     files = bronze.groupBy("run_id", "claim_id").agg(

@@ -9,7 +9,7 @@ import os
 from collections.abc import Mapping
 from functools import lru_cache
 
-from agent.settings import dataops_settings
+from agent.settings import dataops_settings, profile_client
 
 TOOLS_SCHEMA = dataops_settings().tools_schema
 # The only functions this client will call, whatever else the schema or a model may name.
@@ -24,11 +24,11 @@ INTEGER_COLUMNS = {
     "rows_loaded",
     "times_loaded",
     "distinct_ids",
-    "usual_rows",
     "copies_loaded_from_file",
     "files_containing_claim",
     "depth",
 }
+DECIMAL_COLUMNS = {"usual_rows"}
 BOOLEAN_COLUMNS = {"code_released_since_last_run", "is_new_batch", "is_new"}
 TEXT_COLUMNS = {
     "run_id",
@@ -48,7 +48,7 @@ TEXT_COLUMNS = {
     "direction",
     "table_name",
 }
-KNOWN_COLUMNS = INTEGER_COLUMNS | BOOLEAN_COLUMNS | TEXT_COLUMNS
+KNOWN_COLUMNS = INTEGER_COLUMNS | DECIMAL_COLUMNS | BOOLEAN_COLUMNS | TEXT_COLUMNS
 
 
 class ToolError(RuntimeError):
@@ -68,10 +68,9 @@ def functions_server_url(host: str, catalog: str, schema: str) -> str:
 
 @lru_cache(maxsize=1)
 def _client():
-    from databricks.sdk import WorkspaceClient
     from databricks_mcp import DatabricksMCPClient
 
-    w = WorkspaceClient(profile=dataops_profile())
+    w = profile_client(dataops_profile())
     url = functions_server_url(w.config.host, *TOOLS_SCHEMA.split("."))
     return DatabricksMCPClient(server_url=url, workspace_client=w)
 
@@ -147,6 +146,11 @@ def _coerce(row: dict) -> dict:
                 return int(cell)
             except ValueError:
                 raise ToolError(f"{column} should be a whole number, not {cell[:50]!r}") from None
+        if column in DECIMAL_COLUMNS:
+            try:
+                return float(cell)
+            except ValueError:
+                raise ToolError(f"{column} should be a number, not {cell[:50]!r}") from None
         return cell
 
     return {column: value(column, cell) for column, cell in row.items()}

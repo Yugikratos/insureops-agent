@@ -3,6 +3,7 @@
 import ast
 import inspect
 import json
+import os
 import re
 import subprocess
 import sys
@@ -13,6 +14,8 @@ import pytest
 import review_proposals as review
 
 from agent import proposals as store
+from agent.safe_text import plain_sql, sql_action, visible
+from agent.settings import profile_client
 
 ROOT = Path(__file__).parents[1]
 REPORT = {
@@ -33,6 +36,7 @@ class FakeTable:
 
     def __init__(self):
         self.rows, self.seen, self.minutes, self.broken = {}, [], 0, set()
+        self.simulated = {"run-test"}
 
     def execute_statement(self, statement, warehouse, parameters, wait_timeout):
         p = {x.name: x.value for x in parameters}
@@ -53,18 +57,22 @@ class FakeTable:
             row |= {"status": "pending", "created_at": f"2026-12-29 10:00:{len(self.rows):02d}"}
             self.rows[p["proposal_id"]] = row
             return [["1"]]
+        if statement.startswith("SELECT count(*)"):
+            assert store.RUNS in statement and "NOT simulated" in statement
+            return [["0" if p["run_id"] in self.simulated else "1"]]
         if statement.startswith("SELECT"):
             if "proposal_id = :proposal_id" in statement:
                 found = [r for r in self.rows.values() if r["proposal_id"] == p["proposal_id"]]
             else:
                 wanted = re.findall(r"'(\w+)'", statement.split("WHERE")[1])
                 found = [r for r in self.rows.values() if r["status"] in wanted]
+                found = [r for r in found if r["run_id"] == p.get("run_id", r["run_id"])]
             return [[r[c] for c in store.COLUMNS] for r in found]
         assert statement.startswith("UPDATE"), statement
         row = self.rows.get(p["proposal_id"])
         same = row and row["content_hash"] == p["content_hash"]
         same = same and store.hash_content(row["report"], row["evidence"]) == p["content_hash"]
-        where = statement.split(" WHERE ")[1]
+        where = statement.split(" WHERE ", 1)[1]
         plain = where.split(" OR ")[0].split(":content_hash")[-1]
         allowed = set(re.findall(r"'(\w+)'", plain))
         stale = "INTERVAL" in where and self.minutes > store.STALE_MINUTES
@@ -82,7 +90,7 @@ class FakeGitHub:
         self.issues, self.calls, self.failure, self.before_create = [], [], None, None
 
     def __call__(self, command, **options):
-        assert isinstance(command, list) and command[0] == "gh" and not options.get("shell")
+        assert isinstance(command, list) and command[0] == "/bin/gh" and not options.get("shell")
         assert options["cwd"] == ROOT and options["timeout"]
         self.calls.append((command, options))
         if command[1:3] == ["issue", "list"]:
@@ -119,6 +127,7 @@ def table(monkeypatch):
 def github(monkeypatch):
     fake = FakeGitHub()
     monkeypatch.setattr(review.subprocess, "run", fake)
+    monkeypatch.setattr(review, "find_gh", lambda: "/bin/gh")
     return fake
 
 
@@ -354,10 +363,14 @@ def test_too_many_issues_to_check_opens_nothing(table, github, person, pending, 
         {"failed_rule": ["policy_exists"]},
         {"root_cause": "unknown"},
         {"root_cause": None},
-        {"proposed_sql": "x" * (review.MAX_SQL + 1)},
+        {"proposed_sql": "SELECT '" + "x" * 200 + "'"},
+        {"proposed_sql": "SELECT 1\n" * 61},
+        {"proposed_sql": "DELETE FROM t WHERE a = 1" + " " * 400 + "OR true"},
+        {"proposed_sql": "DELETE FROM silver.cl\u0430ims"},
+        {"proposed_sql": "SELECT 1\x1b[2J"},
     ],
 )
-def test_unknown_names_and_overlong_sql_cannot_be_approved(table, github, person, change):
+def test_unknown_names_and_sql_that_can_hide_cannot_be_approved(table, github, person, change):
     proposal_id = store.save_pending(REPORT | change, RAW, "run-1")
     assert review.approve(proposal_id) == 1
     assert person.prompts == [] and github.calls == []
@@ -411,8 +424,17 @@ def hostile_report():
     }
 
 
-def test_hostile_text_stays_inside_code_blocks(table, github, person):
+def test_hostile_sql_is_refused_before_an_issue_opens(table, github, person, capsys):
     proposal_id = store.save_pending(hostile_report(), [HOSTILE], HOSTILE)
+    person.replies.append(proposal_id)
+    assert review.approve(proposal_id) == 1
+    assert not github.issues
+    assert store.get(proposal_id).status == "pending"
+
+
+def test_hostile_text_stays_inside_code_blocks(table, github, person):
+    report = {**hostile_report(), "proposed_sql": "SELECT 1"}
+    proposal_id = store.save_pending(report, [HOSTILE], HOSTILE)
     person.replies.append(proposal_id)
     assert review.approve(proposal_id) == 0
     issue = github.issues[0]
@@ -445,7 +467,7 @@ def test_the_body_stays_within_the_size_limit(table):
         "confidence_reason": long[:90_000],
         "upstream_table": long[:9_000],
         "affected_gold_tables": [long[:9_000]],
-        "proposed_sql": "`" * review.MAX_SQL,
+        "proposed_sql": "\n".join(["`" * 160] * 60),
     }
     proposal_id = store.save_pending(report, [], "r" * 900)
     _, body = review.build_issue(store.get(proposal_id))
@@ -498,3 +520,81 @@ def test_the_proposed_sql_is_never_sent_to_databricks(table, github, person):
     person.replies.append(proposal_id)
     review.approve(proposal_id)
     assert all("DELETE" not in statement for statement, _ in table.seen)
+
+
+# --- Attacks from the security review ---------------------------------------------------------
+
+
+def test_text_that_wraps_cannot_imitate_our_labels(table, person, capsys, monkeypatch):
+    """Padding used to wrap onto new screen rows, without a bar, and pose as our own SQL field."""
+    monkeypatch.setattr(review.shutil, "get_terminal_size", lambda: os.terminal_size((120, 40)))
+    padding = "DROP TABLE silver.claims -- " + "x" * 92
+    fake = (padding + "Proposed SQL (not run, and this script never runs it)").ljust(240)
+    report = REPORT | {
+        "confidence_reason": fake + "  | OPTIMIZE bronze.policies",
+        "proposed_sql": "",
+    }
+    review.show(store.get(store.save_pending(report, RAW, "run-1")))
+    rows = capsys.readouterr().out.splitlines()
+    assert all(len(row) <= 120 for row in rows)
+    assert [r for r in rows if r.startswith("Proposed SQL")] == [
+        "Proposed SQL (not run, and this script never runs it)"
+    ]
+
+
+def test_sql_is_rewritten_without_comments_or_padding():
+    hidden = "DELETE FROM a.b.c /* safe */ WHERE x = 1" + " " * 400 + "OR true -- ok"
+    assert plain_sql(hidden) == "DELETE FROM a.b.c\nWHERE\n  x = 1 OR TRUE"
+    assert plain_sql("SELECT '" + " " * 30 + "'") == ""
+    assert plain_sql("DELETE FROM silver.cl\u0430ims") == ""
+    assert sql_action("DELETE FROM a.b.c") == "DELETE"
+
+
+@pytest.mark.parametrize("char", ["\u00a0", "\u3164", "\u2800", "\u034f", "\ufe0f", "\u202e"])
+def test_blank_characters_are_shown_as_codes(char):
+    assert visible(f"a{char}b") == f"a\\u{ord(char):04x}b"
+
+
+def test_only_a_real_run_can_have_a_proposal(table):
+    with pytest.raises(ValueError, match="real pipeline run"):
+        store.save_pending(REPORT, RAW, "run-test")
+    assert table.rows == {}
+    store.begin_approval("tp-0123456789ab", "h")
+    assert "NOT simulated" in table.seen[-1][0]
+
+
+def test_asking_again_keeps_one_open_proposal_per_failure(table, pending):
+    again = store.save_pending(REPORT | {"proposed_sql": "SELECT 2"}, RAW, "run-1")
+    other = store.save_pending(REPORT | {"failed_rule": "policy_id_present"}, RAW, "run-1")
+    assert again == pending and other != pending and len(table.rows) == 2
+
+
+def test_gh_is_never_taken_from_the_current_folder(tmp_path, monkeypatch):
+    name = "gh.exe" if os.name == "nt" else "gh"
+    here, installed = tmp_path / "downloads", tmp_path / "bin"
+    for folder in (here, installed):
+        folder.mkdir()
+        (folder / name).write_text("")
+    monkeypatch.chdir(here)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "", str(here), str(installed)]))
+    assert review.find_gh() == str(installed / name)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", str(here)]))
+    with pytest.raises(review.IssueError, match="not found"):
+        review.find_gh()
+
+
+def test_errors_do_not_reveal_the_workspace(table, pending, person, capsys, monkeypatch):
+    def broken(proposal):
+        raise RuntimeError("Config: host=https://workspace.example.com, account_id=123")
+
+    monkeypatch.setattr(review, "open_issue", broken)
+    person.replies.append(pending)
+    assert review.approve(pending) == 1
+    saved = table.rows[pending]["decision_reason"]
+    assert "RuntimeError" in saved
+    assert "example.com" not in saved + capsys.readouterr().out
+
+
+def test_environment_cannot_replace_a_profile():
+    with pytest.raises(RuntimeError, match="DATABRICKS_HOST"):
+        profile_client("p", {"DATABRICKS_HOST": "https://other.example.com"})

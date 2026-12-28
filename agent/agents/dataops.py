@@ -16,13 +16,12 @@ from decimal import Decimal
 from enum import StrEnum
 
 import mlflow
-import sqlglot
 from mlflow.entities import SpanType
 from pydantic import BaseModel, Field
-from sqlglot import exp
 
 from agent.llm import get_chat_model
 from agent.mcp_client import ToolError, call_tool
+from agent.safe_text import plain_sql, visible
 from agent.settings import LLMSettings
 from agent.state import AgentState
 
@@ -221,7 +220,7 @@ def shorten(value):
 def render(item: Evidence) -> str:
     """One evidence block. No row text can close it, because < and > are always escaped."""
     lines = [json.dumps(shorten(row), ensure_ascii=False, default=str) for row in item.result]
-    body = "\n".join(lines) or "(no rows)"
+    body = visible("\n".join(lines)) or "(no rows)"
     body = body.replace("<", "\\u003c").replace(">", "\\u003e")
     return f'<evidence id="{item.id}" tool="{item.tool}">\n{body}\n</evidence>'
 
@@ -279,22 +278,6 @@ def gold_tables(lineage: list[dict]) -> list[str]:
     return sorted(
         n for n in names if n.count(".") == 2 and n.split(".")[1].lower().endswith("gold")
     )
-
-
-def check_sql(sql: str) -> str:
-    """Return the SQL if it parses as one real statement, or an empty string."""
-    try:
-        statements = [
-            s
-            for s in sqlglot.parse(sql, read="databricks")
-            if s is not None and not isinstance(s, exp.Semicolon)
-        ]
-    except sqlglot.errors.SqlglotError:
-        return ""
-    # sqlglot falls back to Command for text that it does not understand.
-    if len(statements) != 1 or isinstance(statements[0], exp.Command):
-        return ""
-    return sql.strip()
 
 
 # --- Putting the report together
@@ -409,7 +392,7 @@ def _investigate(
     cause = causes[0]
     names = table_names(failure, lineage)
     upstream = names.get(draft.upstream_table.replace("`", "").strip().lower(), "")
-    sql = check_sql(draft.proposed_sql)
+    sql = plain_sql(draft.proposed_sql)
     report = TriageReport(
         failed_rule=failure["rule"],
         root_cause=cause.value,

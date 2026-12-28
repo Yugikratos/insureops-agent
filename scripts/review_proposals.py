@@ -16,9 +16,9 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
-import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
@@ -26,6 +26,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "pipeline")]
 
 import dq_rules  # noqa: E402
 from agent import proposals as store  # noqa: E402
+from agent.safe_text import sql_action, sql_problem, visible, wrap  # noqa: E402
 
 CAUSES = {
     "late_reference_file": "reference file arrived late",
@@ -45,7 +46,6 @@ RULES = {
 GH_TIMEOUT_SECONDS = 60
 MAX_ISSUES = 1_000
 MAX_FIELD = 4_000
-MAX_SQL = 10_000
 MAX_ITEMS = 20
 ISSUE_URL = re.compile(r"https://[\w.-]+/[\w.-]+/[\w.-]+/issues/\d+")
 
@@ -61,18 +61,6 @@ class NotReviewable(ValueError):
 # --- Untrusted text ---------------------------------------------------------------------------
 
 
-def visible(text: object) -> str:
-    """Show control, invisible and text-direction characters as codes instead of obeying them."""
-    text = str(text).replace("\r\n", "\n").replace("\t", "    ")
-    hidden = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
-    shown = "".join(
-        c if c == "\n" or unicodedata.category(c) not in hidden else f"\\u{ord(c):04x}"
-        for c in text
-    )
-    # Many empty lines could push the rest of the proposal off the screen.
-    return re.sub(r"\n[ \n]*\n[ \n]*\n", "\n\n[empty lines removed]\n", shown)
-
-
 def shorten(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
@@ -84,7 +72,7 @@ def fenced(text: object, limit: int = MAX_FIELD) -> str:
 
     The fence is longer than any run of backticks inside, so the text cannot close it.
     """
-    text = shorten(visible(text).strip(), limit) or "(none)"
+    text = "\n".join(wrap(shorten(visible(text).strip(), limit))) or "(none)"
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
     fence = "`" * max(3, longest + 1)
     return f"{fence}text\n{text}\n{fence}"
@@ -130,9 +118,8 @@ def build_issue(proposal: store.Proposal) -> tuple[str, str]:
             "The proposal names no known root cause, so there is nothing to approve."
         )
     sql = str(report.get("proposed_sql") or "")
-    if len(visible(sql)) > MAX_SQL:
-        # A shortened statement could mean something else, such as a DELETE without its WHERE.
-        raise NotReviewable(f"The proposed SQL is longer than {MAX_SQL} characters.")
+    if sql_problem(sql):
+        raise NotReviewable(f"The proposed SQL cannot be shown safely: {sql_problem(sql)}.")
     evidence = as_list(report.get("evidence"))
     lines = [visible(as_line(e)) for e in evidence[:MAX_ITEMS]]
     if len(evidence) > MAX_ITEMS:
@@ -149,10 +136,26 @@ def build_issue(proposal: store.Proposal) -> tuple[str, str]:
         f"### Upstream table\n{fenced(report.get('upstream_table'), 300)}",
         "### Affected gold tables\n"
         + fenced("\n".join(map(str, as_list(report.get("affected_gold_tables")))), 1_000),
-        f"### Proposed SQL (not run)\n{fenced(sql, MAX_SQL)}",
+        f"### Proposed SQL (not run): `{sql_action(sql) if sql else 'none'}`\n"
+        # Already checked by sql_problem, so it is shown exactly as it is.
+        + (f"```sql\n{sql}\n```" if sql and "`" not in sql else fenced(sql)),
         "The full tool results are in the triage proposals table, not in this issue.",
     ]
     return f"Data quality: {rule} failed, {CAUSES[cause]}", "\n\n".join(sections) + "\n"
+
+
+def find_gh() -> str:
+    """Full path of the GitHub CLI, from PATH only.
+
+    Windows would otherwise look in the current folder first, and run whatever gh.exe is there.
+    """
+    name = "gh.exe" if os.name == "nt" else "gh"
+    here = {Path.cwd().resolve(), ROOT.resolve()}
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        path = Path(folder.strip('"'))
+        if path.is_absolute() and path.resolve() not in here and (path / name).is_file():
+            return str(path / name)
+    raise IssueError("The GitHub CLI (gh) was not found on PATH")
 
 
 def gh(arguments: list[str], text: str | None = None) -> str:
@@ -162,7 +165,7 @@ def gh(arguments: list[str], text: str | None = None) -> str:
     env = {k: v for k, v in env.items() if not k.startswith("GIT_")} | {"GH_PROMPT_DISABLED": "1"}
     try:
         done = subprocess.run(
-            ["gh", *arguments],
+            [find_gh(), *arguments],
             input=text or "",
             capture_output=True,
             text=True,
@@ -192,6 +195,8 @@ def find_issue(proposal: store.Proposal) -> str | None:
         issues = json.loads(listing)
         for issue in issues:
             if issue["body"].split("\n", 1)[0].strip() == marker(proposal):
+                if not ISSUE_URL.fullmatch(issue["url"]):
+                    raise IssueError("An existing issue has an unexpected address")
                 return issue["url"]
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         raise IssueError("gh returned an unreadable list of issues") from error
@@ -229,9 +234,15 @@ def interactive() -> bool:
 
 
 def field(name: str, text: object) -> None:
-    """Print untrusted text with a bar on every line, so that it cannot imitate our own labels."""
+    """Print untrusted text with a bar on every row, so that it cannot imitate our own labels.
+
+    Rows are cut to fit the window. A longer one would continue at the left edge, without a bar.
+    Only plain ASCII is printed, because other characters can be wider or look like letters.
+    """
+    text = visible(text if text not in (None, "") else "(none)")
+    text = text.encode("ascii", "backslashreplace").decode()
     print(f"\n{name}")
-    for line in visible(text if text not in (None, "") else "(none)").split("\n"):
+    for line in wrap(text, max(20, shutil.get_terminal_size().columns - 6), 80):
         print(f"  | {line}")
 
 
@@ -262,8 +273,8 @@ def show(proposal: store.Proposal) -> None:
         field("Other fields in the report", json.dumps(other, indent=2))
     sql = str(report.get("proposed_sql") or "")
     field("Proposed SQL (not run, and this script never runs it)", sql)
-    if not sql.isascii():
-        print("\nNote: the SQL has non-ASCII characters. Some look like ordinary letters.")
+    if sql_problem(sql):
+        print(f"\nWARNING: do not trust this SQL: {sql_problem(sql)}.")
     if proposal.decision_reason:
         field("Last decision note", proposal.decision_reason)
     if proposal.issue_url:
@@ -319,6 +330,11 @@ def approve(proposal_id: str) -> int:
     except NotReviewable as error:
         print(f"This proposal cannot be approved: {error}")
         return 1
+    sql = str(read_report(proposal).get("proposed_sql") or "")
+    kind = (
+        f"{sql_action(sql)}, {len(sql.splitlines())} lines, shown in full above" if sql else "none"
+    )
+    print(f"Proposed SQL: {kind}")
     print(f"Approving opens a GitHub issue titled: {title}")
     if input("Type the proposal id to approve it, or press Enter to stop: ").strip() != proposal_id:
         print("The id does not match. Nothing was approved.")
@@ -332,7 +348,9 @@ def approve(proposal_id: str) -> int:
     try:
         url = open_issue(proposal)
     except Exception as error:
-        reason = f"Issue not confirmed: {error}"
+        # Other errors can carry hostnames and account IDs, so only their type is kept.
+        detail = error if isinstance(error, IssueError) else type(error).__name__
+        reason = f"Issue not confirmed: {detail}"
         print(visible(reason))
         try:
             recorded = store.fail_approval(proposal.proposal_id, proposal.content_hash, reason)
@@ -421,3 +439,6 @@ if __name__ == "__main__":
         sys.exit(visible(error))
     except (KeyboardInterrupt, EOFError):
         sys.exit("\nStopped.")
+    except Exception as error:
+        # A traceback or SDK message could show the workspace address.
+        sys.exit(f"Failed: {type(error).__name__}")

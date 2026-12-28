@@ -89,6 +89,21 @@ def dataops_settings() -> DataOpsSettings:
     )
 
 
+# These replace a CLI profile's own values without any warning.
+OVERRIDES = ("DATABRICKS_HOST", "DATABRICKS_TOKEN", "DATABRICKS_CLIENT_ID")
+
+
+def profile_client(profile: str, env: Mapping[str, str] | None = None):
+    """A workspace client that is certain to use the named profile's identity."""
+    env = os.environ if env is None else env
+    found = [name for name in OVERRIDES if env.get(name)]
+    if found:
+        raise RuntimeError(f"Unset {', '.join(found)}: it would override the profile {profile}.")
+    from databricks.sdk import WorkspaceClient
+
+    return WorkspaceClient(profile=profile)
+
+
 def readonly_profile(env: Mapping[str, str] | None = None) -> str:
     """CLI profile of the read-only service principal (see scripts/setup_readonly_principal.py)."""
     env = os.environ if env is None else env

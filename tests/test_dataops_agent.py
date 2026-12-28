@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import sqlglot
 
 from agent.agents import dataops
 from agent.agents.dataops import (
@@ -14,16 +15,16 @@ from agent.agents.dataops import (
     Diagnosis,
     Evidence,
     TriageReport,
-    check_sql,
     choose_failure,
     render,
 )
 from agent.mcp_client import ToolError
+from agent.safe_text import plain_sql
 
 SILVER = "workspace.dev_insureops_silver.claims"
 BRONZE = "workspace.dev_insureops_bronze.claims"
 GOLD = "workspace.dev_insureops_gold.claims_summary"
-SQL = f"DELETE FROM {BRONZE} WHERE batch_date = '2026-12-06'"
+SQL = f"DELETE FROM {BRONZE}\nWHERE\n  batch_date = '2026-12-06'"
 
 
 def failure(rule="claim_not_duplicate", **changes):
@@ -312,8 +313,11 @@ def test_source_side_causes_always_need_a_person(lab, cause):
         f"SELECT count(*) FROM {BRONZE}",
     ],
 )
-def test_sql_that_parses_is_kept(sql):
-    assert check_sql(sql) == sql
+def test_sql_that_parses_is_kept_in_a_plain_layout(sql):
+    plain = plain_sql(sql)
+    assert plain and plain_sql(plain) == plain
+    parsed = [sqlglot.parse_one(s, read="databricks") for s in (sql, plain)]
+    assert parsed[0] == parsed[1]
 
 
 @pytest.mark.parametrize(
@@ -321,7 +325,7 @@ def test_sql_that_parses_is_kept(sql):
     ["", "   ", "rerun the job", "SELECT 1; DROP TABLE x", "SELECT 'a FROM b", "DELETE FORM x y z"],
 )
 def test_anything_else_is_not_proposed(lab, sql):
-    assert check_sql(sql) == ""
+    assert plain_sql(sql) == ""
     lab.reply = diagnosis(proposed_sql=sql)
     report = dataops.triage()
     assert report.proposed_sql == "" and report.needs_human
