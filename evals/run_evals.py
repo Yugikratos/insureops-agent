@@ -8,6 +8,7 @@ Examples:
     python evals/run_evals.py rag --status OWNER
     python evals/run_evals.py sql
     python evals/run_evals.py routing --graph
+    python evals/run_evals.py triage
     python evals/run_evals.py rag --retrieval-only --label query-rewrite
 """
 
@@ -343,6 +344,59 @@ def run_routing(graph: bool = False) -> dict:
     return {"summary": summary, **extra}
 
 
+def run_triage() -> dict:
+    """Score the DataOps agent on the scenarios. Nothing is saved as a proposal."""
+    import mlflow
+
+    from agent.agents import dataops
+    from agent.settings import LLMSettings
+    from triage_scorers import NOT_ENOUGH, TRIAGE_METRICS, score_triage
+
+    use_experiment()
+    cases = load_cases("triage")
+
+    def run_case(case: dict) -> dict:
+        # Only the run is given: finding the failed rule is part of the task.
+        report, evidence = dataops.triage_with_evidence(case["run_id"])
+        trace_id = mlflow.get_last_active_trace_id(thread_local=True)
+        report = report.model_dump(mode="json")
+        evidence = [e if isinstance(e, dict) else e.model_dump(mode="json") for e in evidence]
+        scores, reasons = score_triage(case, report, evidence)
+        row = {**case, "report": report, "scores": scores, "reasons": reasons}
+        print(json.dumps(row, ensure_ascii=False, default=str), flush=True)
+        return row | {"evidence_items": evidence, "trace_id": trace_id}
+
+    with mlflow.start_run(run_name="triage") as run:
+        mlflow.log_params({"model": LLMSettings.from_env().model, "cases": len(cases)})
+        mlflow.log_text(dataops.DIAGNOSIS_PROMPT, "triage_prompt.txt")
+        mlflow.log_artifact(str(GOLDEN / "triage.yaml"))
+        with ThreadPoolExecutor(3) as pool:
+            rows = list(pool.map(run_case, cases))
+        summary = summarise(rows, TRIAGE_METRICS)
+        groups = {
+            name: summarise(
+                [r for r in rows if (r["root_cause"] == NOT_ENOUGH) is refuse], TRIAGE_METRICS
+            )
+            for name, refuse in (("known_cause", False), ("not_enough_evidence", True))
+        }
+        failures = [
+            {"id": r["id"], "expected": r["root_cause"], "reasons": r["reasons"]}
+            for r in rows
+            if r["reasons"]
+        ]
+        mlflow.log_metrics({name: s["mean"] for name, s in summary.items()})
+        mlflow.log_text(
+            json.dumps({"summary": summary, "cases": rows}, default=str), "results.json"
+        )
+        extra = {"groups": groups, "failures": failures}
+        save_results("triage", None, summary, run.info.run_id, **extra)
+        mlflow.flush_trace_async_logging()
+        mlflow.MlflowClient().link_traces_to_run([r["trace_id"] for r in rows], run.info.run_id)
+        with ThreadPoolExecutor(3) as pool:
+            list(pool.map(partial(log_trace_scores, source_id="evals/triage_scorers.py"), rows))
+    return {"summary": summary, **extra}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite", choices=SUITES)
@@ -352,9 +406,8 @@ def main() -> None:
     parser.add_argument("--graph", action="store_true", help="Routing: also time the whole graph")
     args = parser.parse_args()
     if args.suite == "triage":
-        # TODO(owner): choose cases and scorers for the triage suite.
-        raise NotImplementedError("The triage suite is designed by the repository owner")
-    if args.suite == "sql":
+        result = run_triage()
+    elif args.suite == "sql":
         result = run_sql(args.status)
     elif args.suite == "routing":
         result = run_routing(args.graph)

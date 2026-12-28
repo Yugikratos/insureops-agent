@@ -10,7 +10,10 @@ CUSTOMERS_FAIL = {"customer_id_present": "customer_id IS NOT NULL"}
 POLICIES_FAIL = {"policy_id_present": "policy_id IS NOT NULL"}
 CLAIMS_FAIL = {"claim_id_present": "claim_id IS NOT NULL"}
 
-CUSTOMERS_WARN = {"email_present": "email IS NOT NULL"}
+CUSTOMERS_WARN = {
+    "email_present": "email IS NOT NULL",
+    "dates_readable": "date_of_birth IS NOT NULL AND created_date IS NOT NULL",
+}
 
 POLICIES_DROP = {
     "policy_dates_valid": "coalesce(expiry_date > effective_date, false)",
@@ -29,7 +32,17 @@ CLAIMS_DROP = {
 
 # A negative amount may be a genuine reversal, so the row is kept and flagged.
 # Gold leaves flagged amounts out of its totals.
-CLAIMS_WARN = {"claim_amount_not_negative": "coalesce(claim_amount >= 0, false)"}
+# A value that could not be read is null, which also counts as a failure.
+CLAIMS_WARN = {
+    "claim_amount_not_negative": "coalesce(claim_amount >= 0, false)",
+    "other_values_readable": (
+        "reported_date IS NOT NULL AND assessed_amount IS NOT NULL AND paid_amount IS NOT NULL"
+    ),
+}
+
+# Checked per batch, not per row, by triage/evidence.py: every row of a cut-off file can be valid.
+BATCH_ROW_COUNT_RULE = "batch_row_count_normal"
+MIN_SHARE_OF_USUAL_ROWS = 0.5
 
 # Generator issue -> the rule that must catch it.
 ISSUE_TO_RULE = {

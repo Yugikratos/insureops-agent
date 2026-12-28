@@ -1,6 +1,64 @@
-"""Client for Unity Catalog functions served by Databricks managed MCP (Phase 2 stub)."""
+"""Calls the DataOps tools: Unity Catalog functions served by Databricks managed MCP."""
 
 from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+from collections.abc import Mapping
+from functools import lru_cache
+
+from agent.settings import dataops_settings
+
+TOOLS_SCHEMA = dataops_settings().tools_schema
+# The only functions this client will call, whatever else the schema or a model may name.
+TOOL_NAMES = frozenset({"get_dq_failures", "profile_batches", "sample_bad_rows", "trace_lineage"})
+
+INTEGER_COLUMNS = {
+    "failed_rows",
+    "new_rows",
+    "old_rows",
+    "new_batch_dates",
+    "rows_in_file",
+    "rows_loaded",
+    "times_loaded",
+    "distinct_ids",
+    "usual_rows",
+    "copies_loaded_from_file",
+    "files_containing_claim",
+    "depth",
+}
+BOOLEAN_COLUMNS = {"code_released_since_last_run", "is_new_batch", "is_new"}
+TEXT_COLUMNS = {
+    "run_id",
+    "rule",
+    "level",
+    "checked_table",
+    "first_new_batch",
+    "last_new_batch",
+    "compared_with",
+    "entity",
+    "batch_date",
+    "source_file",
+    "claim_id",
+    "raw_row",
+    "silver_row",
+    "status",
+    "direction",
+    "table_name",
+}
+KNOWN_COLUMNS = INTEGER_COLUMNS | BOOLEAN_COLUMNS | TEXT_COLUMNS
+
+
+class ToolError(RuntimeError):
+    """A tool failed, or returned something that is not a complete table of rows."""
+
+
+def dataops_profile(env: Mapping[str, str] | None = None) -> str:
+    """CLI profile of the identity that may only run the DataOps tools."""
+    env = os.environ if env is None else env
+    return env.get("DATABRICKS_DATAOPS_PROFILE") or "insureops-dataops"
 
 
 def functions_server_url(host: str, catalog: str, schema: str) -> str:
@@ -8,6 +66,87 @@ def functions_server_url(host: str, catalog: str, schema: str) -> str:
     return f"{host.rstrip('/')}/api/2.0/mcp/functions/{catalog}/{schema}"
 
 
-def load_tools(catalog: str, schema: str) -> list:
-    """Return the schema's functions as LangChain tools."""
-    raise NotImplementedError("Phase 2: connect with databricks-mcp and the CLI profile")
+@lru_cache(maxsize=1)
+def _client():
+    from databricks.sdk import WorkspaceClient
+    from databricks_mcp import DatabricksMCPClient
+
+    w = WorkspaceClient(profile=dataops_profile())
+    url = functions_server_url(w.config.host, *TOOLS_SCHEMA.split("."))
+    return DatabricksMCPClient(server_url=url, workspace_client=w)
+
+
+def call_tool(name: str, **arguments) -> list[dict]:
+    """Run one of the DataOps tools and return its rows."""
+    if name not in TOOL_NAMES:
+        raise ValueError(
+            f"{name} is not a DataOps tool. Use one of: {', '.join(sorted(TOOL_NAMES))}"
+        )
+    result = _client().call_tool(f"{TOOLS_SCHEMA.replace('.', '__')}__{name}", arguments)
+    return parse_result(result)
+
+
+def parse_result(result) -> list[dict]:
+    """Turn an MCP tool result into rows, whichever way the server wrote the table.
+
+    Accepts {"columns", "rows"}, {"format": "CSV", "value"}, a list of objects and CSV text.
+    Anything else raises ToolError, and so does a cut-off table: a diagnosis must not rest on
+    part of the evidence without saying so.
+    """
+    texts = [c.text for c in (getattr(result, "content", None) or []) if getattr(c, "text", None)]
+    text = "\n".join(texts)
+    if getattr(result, "isError", False):
+        raise ToolError(f"The tool failed: {text[:300] or 'no message'}")
+    payload = getattr(result, "structuredContent", None) or text
+    return [_coerce(row) for row in _rows(payload)]
+
+
+def _rows(payload) -> list[dict]:
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except json.JSONDecodeError:
+            return _csv_rows(payload)
+    if isinstance(payload, dict):
+        if payload.get("error"):
+            raise ToolError(f"The tool failed: {str(payload['error'])[:300]}")
+        if payload.get("truncated") or payload.get("is_truncated"):
+            raise ToolError("The tool returned only part of its rows.")
+        if "columns" in payload and "rows" in payload:
+            names = [c["name"] if isinstance(c, dict) else c for c in payload["columns"]]
+            return [
+                row if isinstance(row, dict) else dict(zip(names, row, strict=True))
+                for row in payload["rows"]
+            ]
+        for key in ("value", "result"):
+            if key in payload:
+                return _rows(payload[key])
+    if isinstance(payload, list) and all(isinstance(row, dict) for row in payload):
+        return payload
+    raise ToolError(f"The tool returned something that is not a table: {str(payload)[:200]!r}")
+
+
+def _csv_rows(text: str) -> list[dict]:
+    reader = csv.DictReader(io.StringIO(text.strip()))
+    if not reader.fieldnames or not set(reader.fieldnames) <= KNOWN_COLUMNS:
+        raise ToolError(f"The tool returned something that is not a table: {text[:200]!r}")
+    # CSV has no null, so an empty cell is read as one.
+    return [{k: v if v != "" else None for k, v in row.items()} for row in reader]
+
+
+def _coerce(row: dict) -> dict:
+    """Give booleans and integers their type. Text columns are left exactly as they are."""
+
+    def value(column: str, cell):
+        if not isinstance(cell, str):
+            return cell
+        if column in BOOLEAN_COLUMNS and cell.lower() in ("true", "false"):
+            return cell.lower() == "true"
+        if column in INTEGER_COLUMNS:
+            try:
+                return int(cell)
+            except ValueError:
+                raise ToolError(f"{column} should be a whole number, not {cell[:50]!r}") from None
+        return cell
+
+    return {column: value(column, cell) for column, cell in row.items()}

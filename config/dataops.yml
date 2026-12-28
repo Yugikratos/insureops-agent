@@ -1,0 +1,9 @@
+# Names for the DataOps agent. The bundle includes this file as variables, and
+# agent/settings.py reads the same defaults.
+variables:
+  tools_schema:
+    description: catalog.schema of the DataOps agent's Unity Catalog functions
+    default: workspace.dev_insureops_tools
+  ops_schema:
+    description: catalog.schema of the evidence tables and the proposals table
+    default: workspace.dev_insureops_ops

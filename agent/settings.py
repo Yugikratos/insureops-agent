@@ -72,6 +72,23 @@ def analyst_settings() -> AnalystSettings:
     )
 
 
+DATAOPS_CONFIG = RAG_CONFIG.parent / "dataops.yml"
+
+
+@dataclass(frozen=True)
+class DataOpsSettings:
+    tools_schema: str
+    ops_schema: str
+
+
+@lru_cache(maxsize=1)
+def dataops_settings() -> DataOpsSettings:
+    variables = yaml.safe_load(DATAOPS_CONFIG.read_text(encoding="utf-8"))["variables"]
+    return DataOpsSettings(
+        **{name: variables[name]["default"] for name in DataOpsSettings.__dataclass_fields__}
+    )
+
+
 def readonly_profile(env: Mapping[str, str] | None = None) -> str:
     """CLI profile of the read-only service principal (see scripts/setup_readonly_principal.py)."""
     env = os.environ if env is None else env

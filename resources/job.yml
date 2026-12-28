@@ -2,7 +2,7 @@ resources:
   jobs:
     daily_batch:
       name: insureops-daily-batch
-      description: Adds the next daily batch to the landing volume, then runs the pipeline
+      description: Adds the next daily batch, runs the pipeline and records its quality evidence
       max_concurrent_runs: 1
       schedule:
         quartz_cron_expression: "0 0 6 * * ?"
@@ -27,9 +27,31 @@ resources:
             - task_key: generate
           pipeline_task:
             pipeline_id: ${resources.pipelines.insurance.id}
+        - task_key: evidence
+          depends_on:
+            - task_key: pipeline
+          environment_key: evidence
+          spark_python_task:
+            python_file: ../triage/snapshot.py
+            parameters:
+              - --root
+              - ${workspace.file_path}
+              - --bronze
+              - ${var.catalog}.${resources.schemas.bronze.name}
+              - --silver
+              - ${var.catalog}.${resources.schemas.silver.name}
+              - --ops
+              - ${var.ops_schema}
+              - --landing
+              - /Volumes/${var.catalog}/${resources.schemas.bronze.name}/${resources.volumes.landing.name}
+              - --code-version
+              - ${bundle.git.commit}
       environments:
         - environment_key: generator
           spec:
             environment_version: "4"
             dependencies:
               - faker==40.83.0
+        - environment_key: evidence
+          spec:
+            environment_version: "4"

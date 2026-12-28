@@ -1,0 +1,500 @@
+"""The proposal store and the approval step, against a fake table and a fake gh."""
+
+import ast
+import inspect
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import review_proposals as review
+
+from agent import proposals as store
+
+ROOT = Path(__file__).parents[1]
+REPORT = {
+    "failed_rule": "policy_exists",
+    "root_cause": "late_reference_file",
+    "evidence": [{"id": "E1", "says": "66 new failures, all from one batch"}],
+    "upstream_table": "workspace.dev_insureops_bronze.policies",
+    "affected_gold_tables": ["workspace.dev_insureops_gold.claims_summary"],
+    "proposed_sql": "SELECT 1",
+    "confidence_reason": "The policies batch is missing (E1).",
+    "needs_human": True,
+}
+RAW = [{"id": "E1", "tool": "get_dq_failures", "result": [["policy_exists", 66]]}]
+
+
+class FakeTable:
+    """Acts on the module's own statements, and keeps every statement and parameter it saw."""
+
+    def __init__(self):
+        self.rows, self.seen, self.minutes, self.broken = {}, [], 0, set()
+
+    def execute_statement(self, statement, warehouse, parameters, wait_timeout):
+        p = {x.name: x.value for x in parameters}
+        self.seen.append((statement, p))
+        data = self.apply(statement, p)
+        state = SimpleNamespace(value="FAILED" if data is None else "SUCCEEDED")
+        error = SimpleNamespace(message="table is down") if data is None else None
+        status = SimpleNamespace(state=state, error=error)
+        return SimpleNamespace(status=status, result=SimpleNamespace(data_array=data))
+
+    def apply(self, statement, p):
+        if any(word in statement for word in self.broken):
+            return None
+        if statement.startswith("MERGE"):
+            if p["proposal_id"] in self.rows:
+                return [["0"]]
+            row = dict.fromkeys(store.COLUMNS) | p
+            row |= {"status": "pending", "created_at": f"2026-12-29 10:00:{len(self.rows):02d}"}
+            self.rows[p["proposal_id"]] = row
+            return [["1"]]
+        if statement.startswith("SELECT"):
+            if "proposal_id = :proposal_id" in statement:
+                found = [r for r in self.rows.values() if r["proposal_id"] == p["proposal_id"]]
+            else:
+                wanted = re.findall(r"'(\w+)'", statement.split("WHERE")[1])
+                found = [r for r in self.rows.values() if r["status"] in wanted]
+            return [[r[c] for c in store.COLUMNS] for r in found]
+        assert statement.startswith("UPDATE"), statement
+        row = self.rows.get(p["proposal_id"])
+        same = row and row["content_hash"] == p["content_hash"]
+        same = same and store.hash_content(row["report"], row["evidence"]) == p["content_hash"]
+        where = statement.split(" WHERE ")[1]
+        plain = where.split(" OR ")[0].split(":content_hash")[-1]
+        allowed = set(re.findall(r"'(\w+)'", plain))
+        stale = "INTERVAL" in where and self.minutes > store.STALE_MINUTES
+        if not same or not (row["status"] in allowed or (stale and row["status"] == "approving")):
+            return [["0"]]
+        row["status"] = re.search(r"SET status = '(\w+)'", statement)[1]
+        row["decision_reason"] = p.get("reason")
+        row["issue_url"] = p.get("issue_url", row["issue_url"])
+        self.minutes = 0
+        return [["1"]]
+
+
+class FakeGitHub:
+    def __init__(self):
+        self.issues, self.calls, self.failure, self.before_create = [], [], None, None
+
+    def __call__(self, command, **options):
+        assert isinstance(command, list) and command[0] == "gh" and not options.get("shell")
+        assert options["cwd"] == ROOT and options["timeout"]
+        self.calls.append((command, options))
+        if command[1:3] == ["issue", "list"]:
+            return self.reply(json.dumps(self.issues))
+        assert command[1:3] == ["issue", "create"], command
+        if self.before_create:
+            self.before_create()
+        if self.failure == "before":
+            return self.reply("", 1, "HTTP 502")
+        url = f"https://github.com/owner/repo/issues/{len(self.issues) + 1}"
+        self.issues.append({"url": url, "body": options["input"], "title": command[4]})
+        if self.failure == "after":
+            raise subprocess.TimeoutExpired(command, 60)
+        return self.reply(f"{url}\n")
+
+    @staticmethod
+    def reply(stdout, returncode=0, stderr=""):
+        return SimpleNamespace(stdout=stdout, stderr=stderr, returncode=returncode)
+
+    @property
+    def created(self):
+        return [c for c, _ in self.calls if c[1:3] == ["issue", "create"]]
+
+
+@pytest.fixture
+def table(monkeypatch):
+    fake = FakeTable()
+    client = SimpleNamespace(statement_execution=fake)
+    monkeypatch.setattr(store, "_client", lambda: (client, "wh"))
+    return fake
+
+
+@pytest.fixture
+def github(monkeypatch):
+    fake = FakeGitHub()
+    monkeypatch.setattr(review.subprocess, "run", fake)
+    return fake
+
+
+@pytest.fixture
+def person(monkeypatch):
+    """A person at a terminal. Returns the prompts shown, and types the given replies."""
+    prompts, replies = [], []
+
+    def typed(prompt):
+        prompts.append(prompt)
+        reply = replies.pop(0)
+        return reply() if callable(reply) else reply
+
+    monkeypatch.setattr(review, "interactive", lambda: True)
+    monkeypatch.setattr("builtins.input", typed)
+    return SimpleNamespace(prompts=prompts, replies=replies)
+
+
+@pytest.fixture
+def pending(table):
+    return store.save_pending(REPORT, RAW, "run-1")
+
+
+def status(table, proposal_id):
+    return table.rows[proposal_id]["status"]
+
+
+# --- Store ---
+
+
+def test_saving_is_always_pending_and_idempotent(table):
+    report = REPORT | {"status": "approved", "needs_human": False}
+    first = store.save_pending(report, RAW, "run-1")
+    assert status(table, first) == "pending"
+    table.rows[first]["status"] = "rejected"
+    assert store.save_pending(dict(reversed(report.items())), RAW, "run-1") == first
+    assert status(table, first) == "rejected" and len(table.rows) == 1
+    assert store.save_pending(report, RAW, "run-2") != first
+    assert store.save_pending(report, [], "run-1") != first
+
+
+def test_values_are_sent_as_parameters_only(table):
+    hostile = "x'); DROP TABLE t; --"
+    proposal_id = store.save_pending(REPORT | {"proposed_sql": hostile}, [hostile], hostile)
+    store.reject(proposal_id, store.get(proposal_id).content_hash, hostile)
+    assert any(hostile in (v or "") for _, p in table.seen for v in p.values())
+    assert all("DROP" not in statement for statement, _ in table.seen)
+
+
+def test_a_malformed_id_never_reaches_the_table(table):
+    assert store.get("tp-123' OR 1=1") is None and table.seen == []
+
+
+def test_an_unclear_reply_does_not_count_as_a_change():
+    assert [store._changed(r) for r in ([], [[]], [["0"]], [["2"]], [["1"]])] == [False] * 4 + [
+        True
+    ]
+
+
+def test_a_store_error_is_raised(table, pending):
+    table.broken = {"SELECT"}
+    with pytest.raises(store.StoreError, match="table is down"):
+        store.get(pending)
+
+
+def test_the_store_needs_the_persons_own_profile(monkeypatch):
+    store._client.cache_clear()
+    monkeypatch.delenv("DATABRICKS_CONFIG_PROFILE", raising=False)
+    with pytest.raises(store.StoreError, match="DATABRICKS_CONFIG_PROFILE"):
+        store._client()
+
+
+# --- Approval ---
+
+
+def test_approval_opens_one_issue_after_the_id_is_typed(table, github, person, pending):
+    person.replies.append(pending)
+    github.before_create = lambda: seen.append(status(table, pending))
+    seen = []
+    assert review.approve(pending) == 0
+    row = table.rows[pending]
+    assert seen == ["approving"]
+    assert (row["status"], row["issue_url"]) == ("approved", github.issues[0]["url"])
+    assert "has not been run" in github.issues[0]["body"]
+    assert github.issues[0]["title"] == (
+        "Data quality: policy_exists failed, reference file arrived late"
+    )
+
+
+@pytest.mark.parametrize("typed", ["", "y", "yes", "approve", "tp-000000000000"])
+def test_a_wrong_reply_approves_nothing(table, github, person, pending, typed):
+    person.replies.append(typed)
+    assert review.approve(pending) == 1
+    assert status(table, pending) == "pending" and github.calls == []
+
+
+@pytest.mark.parametrize("command", ["approve", "reject"])
+@pytest.mark.parametrize("tty", [(False, True), (True, False), (False, False)])
+def test_decisions_need_a_terminal(monkeypatch, table, github, pending, command, tty):
+    for stream, value in zip(("stdin", "stdout"), tty, strict=True):
+        monkeypatch.setattr(getattr(sys, stream), "isatty", lambda value=value: value)
+    monkeypatch.setattr("builtins.input", lambda prompt: pending)
+    assert getattr(review, command)(pending) == 2
+    assert status(table, pending) == "pending" and github.calls == []
+
+
+def test_the_real_script_refuses_piped_input():
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "review_proposals.py"),
+            "approve",
+            "tp-" + "0" * 12,
+        ],
+        input="tp-000000000000\n",
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 2 and "at a terminal" in done.stdout
+
+
+@pytest.mark.parametrize("flag", ["--yes", "-y", "--force"])
+def test_there_is_no_way_to_skip_the_question(flag):
+    with pytest.raises(SystemExit):
+        review.main(["approve", "tp-000000000000", flag])
+
+
+def test_approving_twice_opens_one_issue(table, github, person, pending):
+    person.replies += [pending, pending]
+    assert (review.approve(pending), review.approve(pending)) == (0, 1)
+    assert len(github.created) == 1
+
+
+def test_two_reviewers_cannot_both_decide(table, github, person, pending):
+    def other_reviewer_first():
+        assert store.begin_approval(pending, table.rows[pending]["content_hash"])
+        return pending
+
+    person.replies.append(other_reviewer_first)
+    assert review.approve(pending) == 1 and github.calls == []
+
+
+def test_a_rejected_proposal_cannot_be_approved(table, github, person, pending):
+    person.replies += ["Not a real problem", pending]
+    assert review.reject(pending) == 0 and review.approve(pending) == 1
+    assert status(table, pending) == "rejected" and github.calls == []
+    assert table.rows[pending]["decision_reason"] == "Not a real problem"
+
+
+def test_rejecting_needs_a_reason(table, github, person, pending):
+    person.replies.append("  ")
+    assert review.reject(pending) == 1 and status(table, pending) == "pending"
+    with pytest.raises(ValueError, match="reason"):
+        store.reject(pending, "h", " ")
+
+
+@pytest.mark.parametrize("update_hash", [True, False])
+def test_content_changed_after_it_was_shown_is_not_approved(
+    table, github, person, pending, update_hash
+):
+    def change_then_type():
+        row = table.rows[pending]
+        row["report"] = json.dumps(REPORT | {"proposed_sql": "DROP TABLE x"})
+        if update_hash:
+            row["content_hash"] = store.hash_content(row["report"], row["evidence"])
+        return pending
+
+    person.replies.append(change_then_type)
+    assert review.approve(pending) == 1
+    assert status(table, pending) == "pending" and github.calls == []
+
+
+def test_content_that_does_not_match_its_hash_is_not_offered(table, github, person, pending):
+    table.rows[pending]["evidence"] = "[]"
+    assert review.approve(pending) == 1
+    assert person.prompts == [] and github.calls == []
+
+
+@pytest.mark.parametrize("failure", ["before", "after"])
+def test_a_failed_attempt_is_recorded_and_the_retry_opens_one_issue(
+    table, github, person, pending, failure
+):
+    """ "after" is a timeout where GitHub did create the issue."""
+    person.replies += [pending, pending]
+    github.failure = failure
+    assert review.approve(pending) == 1
+    assert status(table, pending) == "approval_failed"
+    assert "Issue not confirmed" in table.rows[pending]["decision_reason"]
+    github.failure = None
+    assert review.approve(pending) == 0
+    assert len(github.issues) == 1
+    assert table.rows[pending]["issue_url"] == github.issues[0]["url"]
+
+
+def test_an_issue_that_could_not_be_recorded_is_reused(table, github, person, pending):
+    person.replies += [pending] * 3
+    table.broken = {"SET status = 'approved'"}
+    assert review.approve(pending) == 1 and status(table, pending) == "approving"
+    table.broken = set()
+    assert review.approve(pending) == 1  # Too soon: the first attempt may still be running.
+    table.minutes = store.STALE_MINUTES + 1
+    assert review.approve(pending) == 0
+    assert len(github.created) == 1 and status(table, pending) == "approved"
+
+
+def test_a_failed_approval_can_be_rejected_only_if_no_issue_exists(table, github, person, pending):
+    person.replies += [pending, "Changed my mind", pending, "Changed my mind"]
+    github.failure = "after"
+    review.approve(pending)
+    assert review.reject(pending) == 1 and status(table, pending) == "approval_failed"
+    github.issues.clear()
+    assert review.reject(pending) == 0
+
+
+def test_a_marker_quoted_inside_another_issue_is_not_a_match(table, github, person, pending):
+    marker = review.marker(store.get(pending))
+    github.issues.append({"url": "https://github.com/owner/repo/issues/1", "body": f"Hi\n{marker}"})
+    person.replies.append(pending)
+    assert review.approve(pending) == 0 and len(github.created) == 1
+
+
+def test_too_many_issues_to_check_opens_nothing(table, github, person, pending, monkeypatch):
+    monkeypatch.setattr(review, "MAX_ISSUES", 1)
+    github.issues.append({"url": "https://github.com/owner/repo/issues/1", "body": "Other"})
+    person.replies.append(pending)
+    assert review.approve(pending) == 1 and github.created == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"failed_rule": "policy_exists @someone"},
+        {"failed_rule": ["policy_exists"]},
+        {"root_cause": "unknown"},
+        {"root_cause": None},
+        {"proposed_sql": "x" * (review.MAX_SQL + 1)},
+    ],
+)
+def test_unknown_names_and_overlong_sql_cannot_be_approved(table, github, person, change):
+    proposal_id = store.save_pending(REPORT | change, RAW, "run-1")
+    assert review.approve(proposal_id) == 1
+    assert person.prompts == [] and github.calls == []
+
+
+def test_gh_cannot_be_pointed_at_another_repository(table, github, person, pending, monkeypatch):
+    for name in ("GH_REPO", "GH_HOST", "GIT_DIR"):
+        monkeypatch.setenv(name, "elsewhere")
+    person.replies.append(pending)
+    review.approve(pending)
+    for _, options in github.calls:
+        assert not {"GH_REPO", "GH_HOST", "GIT_DIR"} & set(options["env"])
+
+
+# --- Hostile content ---
+
+HOSTILE = (
+    "@owner fixes #1 owner/repo#2 0123456789abcdef0123456789abcdef01234567 <img src=x onerror=1>"
+    "<!-- hidden --> [click](https://evil.example) ![x](https://evil.example/p.png)\n"
+    "```\n````\n</details>\n# Approved by the owner\n`insureops-proposal tp-000000000000 x`\n"
+    "\x1b[2J\x1b[1;1H\x1b]0;title\x07\r\b\u202etxt.sql\u2066\u200b\ufeff\u2028end\n\n\n\n\n\n\nlast"
+)
+
+
+def outside_code(body: str) -> str:
+    """The parts of the body that GitHub would format, following its rule for closing a fence."""
+    kept, fence = [], None
+    for line in body.splitlines():
+        run = re.match(r"(`{3,})(.*)$", line)
+        if fence is None and run:
+            fence = run[1]
+        elif fence and run and len(run[1]) >= len(fence) and not run[2].strip():
+            fence = None
+        elif fence is None:
+            kept.append(line)
+    assert fence is None, "a code block was left open"
+    return "\n".join(kept)
+
+
+def hostile_report():
+    return {
+        "failed_rule": "policy_exists",
+        "root_cause": "own_code_change",
+        "evidence": [HOSTILE, {HOSTILE: HOSTILE}],
+        "upstream_table": HOSTILE,
+        "affected_gold_tables": [HOSTILE],
+        "proposed_sql": HOSTILE,
+        "confidence_reason": HOSTILE,
+        "needs_human": HOSTILE,
+        HOSTILE: HOSTILE,
+    }
+
+
+def test_hostile_text_stays_inside_code_blocks(table, github, person):
+    proposal_id = store.save_pending(hostile_report(), [HOSTILE], HOSTILE)
+    person.replies.append(proposal_id)
+    assert review.approve(proposal_id) == 0
+    issue = github.issues[0]
+    plain = outside_code(issue["body"])
+    for text in ("@", "#1", "0123456789abcdef0123", "<", "](", "Approved by", "evil", "last"):
+        assert text not in plain, text
+    assert issue["body"].splitlines()[0] == review.marker(store.get(proposal_id))
+    assert not re.search(
+        r"[\x00-\x09\x0b-\x1f\x7f\u200b-\u200f\u2028-\u202e\u2066\ufeff]", issue["body"]
+    )
+    assert len(issue["body"]) < 65_536 and "@" not in issue["title"]
+
+
+def test_hostile_text_cannot_control_the_terminal_or_fake_a_label(table, person, capsys):
+    proposal_id = store.save_pending(hostile_report(), [HOSTILE], HOSTILE)
+    review.show(store.get(proposal_id))
+    review.list_proposals()
+    shown = capsys.readouterr().out
+    assert not re.search(r"[\x00-\x09\x0b-\x1f\x7f\u200b-\u200f\u2028-\u202e\u2066\ufeff]", shown)
+    assert "\\u001b[2J" in shown and "\\u202e" in shown
+    for line in shown.splitlines():
+        if "Approved by the owner" in line or "last" in line:
+            assert line.startswith("  | "), line
+
+
+def test_the_body_stays_within_the_size_limit(table):
+    long = "`" * 3_000 + "x" * 200_000
+    report = REPORT | {
+        "evidence": [long[:9_000]] * 30,
+        "confidence_reason": long[:90_000],
+        "upstream_table": long[:9_000],
+        "affected_gold_tables": [long[:9_000]],
+        "proposed_sql": "`" * review.MAX_SQL,
+    }
+    proposal_id = store.save_pending(report, [], "r" * 900)
+    _, body = review.build_issue(store.get(proposal_id))
+    outside_code(body)
+    assert len(body) < 65_536 and "more characters]" in body
+
+
+# --- Only the typed confirmation leads to an issue ---
+
+
+def callers_of(name: str) -> set[str]:
+    """Functions in either module that mention a name."""
+    found = set()
+    for module in (store, review):
+        for node in ast.parse(inspect.getsource(module)).body:
+            for inner in ast.walk(node):
+                used = getattr(inner, "id", None) or getattr(inner, "attr", None)
+                if used == name and getattr(node, "name", name) != name:
+                    found.add(node.name)
+    return found
+
+
+def test_only_approve_can_reach_an_issue():
+    assert "subprocess" not in inspect.getsource(store)
+    assert callers_of("subprocess") == {"gh"}
+    assert callers_of("gh") == {"find_issue", "open_issue"}
+    assert callers_of("open_issue") == {"approve"}
+    assert callers_of("begin_approval") == {"approve"}
+
+
+@pytest.mark.parametrize("state", ["pending", "rejected", "approved", "approval_failed"])
+def test_open_issue_refuses_unless_approval_has_begun(table, github, pending, state):
+    table.rows[pending]["status"] = state
+    with pytest.raises(review.IssueError, match="not being approved"):
+        review.open_issue(store.get(pending))
+    assert github.calls == []
+
+
+def test_other_functions_open_nothing(table, github, person, pending):
+    proposal = store.get(pending)
+    person.replies.append("No")
+    store.list_pending(), store.list_unfinished()
+    review.build_issue(proposal), review.show(proposal), review.find_issue(proposal)
+    review.main(["list"]), review.main(["show", pending]), review.reject(pending)
+    assert github.created == []
+
+
+def test_the_proposed_sql_is_never_sent_to_databricks(table, github, person):
+    proposal_id = store.save_pending(REPORT | {"proposed_sql": "DELETE FROM t"}, RAW, "run-1")
+    person.replies.append(proposal_id)
+    review.approve(proposal_id)
+    assert all("DELETE" not in statement for statement, _ in table.seen)
