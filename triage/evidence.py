@@ -44,6 +44,7 @@ BATCHES = (
     "is_new_batch BOOLEAN"
 )
 TABLES = {"dq_runs": RUNS, "dq_failures": FAILURES, "dq_batches": BATCHES}
+LINEAGE = "source_table STRING, target_table STRING, recorded_at TIMESTAMP"
 
 
 def short_path(column: str):
@@ -192,6 +193,27 @@ def mark_new(found: DataFrame, earlier: DataFrame) -> DataFrame:
 def create_tables(spark: SparkSession, ops: str) -> None:
     for name, columns in TABLES.items():
         spark.sql(f"CREATE TABLE IF NOT EXISTS {ops}.{name} ({columns})")
+    spark.sql(f"CREATE TABLE IF NOT EXISTS {ops}.table_lineage ({LINEAGE})")
+
+
+def record_lineage(spark: SparkSession, ops: str) -> int:
+    """Copy this project's lineage from Unity Catalog, and return the number of links.
+
+    The system table is slow, and reading it from several tool calls at once blocked the tool
+    server for minutes. It also lags behind the pipeline, so a new table can be missing.
+    """
+    prefix = ops.removesuffix("ops")
+    source, target = F.col("source_table_full_name"), F.col("target_table_full_name")
+    ours = [c.startswith(prefix) & ~c.contains(".__") for c in (source, target)]
+    links = (
+        spark.table("system.access.table_lineage")
+        .where(ours[0] & ours[1] & (source != target))
+        .select(source.alias("source_table"), target.alias("target_table"))
+        .distinct()
+        .withColumn("recorded_at", F.current_timestamp())
+    )
+    links.write.mode("overwrite").saveAsTable(f"{ops}.table_lineage")
+    return spark.table(f"{ops}.table_lineage").count()
 
 
 def save(spark: SparkSession, ops: str, name: str, df: DataFrame, run_ids: list[str]) -> None:

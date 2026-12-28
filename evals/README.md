@@ -5,7 +5,7 @@
 | `rag` | Policy agent: 34 draft questions, and five OWNER questions drafted with AI assistance and reviewed by the owner |
 | `sql` | Analyst agent: 20 draft questions and five draft holdout questions |
 | `routing` | Supervisor: 20 draft questions, with a marked place for the owner's |
-| `triage` | Template only |
+| `triage` | DataOps agent: 14 draft cases, two of which it must refuse |
 
 ```powershell
 python evals/run_evals.py rag
@@ -158,8 +158,30 @@ Once the owner adds some to `golden/routing.yaml`, they are reported separately.
 the routing prompt were drafted with AI assistance and approved by the repository owner.
 
 With `--graph`, each question runs through the whole supervisor, to measure how long a user would
-wait. DataOps questions are routed and scored, but not counted in the graph latency, because that
-agent is a stub.
+wait. DataOps questions are routed and scored but not run, because that agent saves proposals for
+approval.
+
+## The triage suite
+
+```powershell
+databricks bundle run triage_scenarios
+python evals/run_evals.py triage
+```
+
+Each case is an incident from `data/generator/scenarios.py`, so the cause is known: two for each of the six
+causes, and two where the evidence is not enough. Run IDs give nothing away, and one incident contains
+rows that try to instruct the model. The agent is only told which run to look at. Nothing is saved
+as a proposal.
+
+| Metric | Applies to | Score |
+|---|---|---|
+| `root_cause_accuracy` | Cases with a known cause | 1 if the failed check and the cause are both right |
+| `upstream_table_accuracy` | Cases with a known cause | 1 if the table where the value first went wrong is right |
+| `evidence_validity` | Reports with claims | Share of claims whose figures, dates and names are all in the tool result they point to |
+| `correct_refusal` | All cases | 1 if the agent said "not enough evidence" exactly when it should |
+
+`evidence_validity` checks details, not logic: a claim without any figure or name passes. The `dev-`
+scenarios are for trying things out and are never scored.
 
 ## OWNER questions
 

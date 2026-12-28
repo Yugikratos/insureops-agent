@@ -93,6 +93,7 @@ def main() -> None:
     counts = spark.table(f"{args.ops}.dq_failures").where(F.col("run_id") == run_id)
     for row in counts.groupBy("rule").agg(F.count("*"), F.count_if("is_new")).collect():
         print(tuple(row))
+    print("lineage links:", evidence.record_lineage(spark, args.ops))
 
 
 if __name__ == "__main__":

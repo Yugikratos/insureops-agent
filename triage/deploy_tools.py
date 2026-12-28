@@ -39,6 +39,7 @@ def main() -> None:
     spark = SparkSession.builder.getOrCreate()
     evidence.create_tables(spark, args.ops)
     spark.sql(create_table_sql())
+    print("lineage links:", evidence.record_lineage(spark, args.ops))
     w = WorkspaceClient()
     warehouse = next(x.id for x in w.warehouses.list() if x.name == args.warehouse)
     for name, statement in function_statements(

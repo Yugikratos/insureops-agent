@@ -2,8 +2,8 @@
 
 A multi-agent assistant for an insurance data platform, built on Databricks Free Edition.
 
-**Status:** The data layer, the Policy agent, the Analyst agent and the supervisor's routing work. The
-DataOps agent and the app are still stubs.
+**Status:** The data layer, the Policy, Analyst and DataOps agents, and the supervisor's routing work.
+The app is still a skeleton, so a script handles approvals for now.
 All data is synthetic and belongs to Quillmark Mutual, an invented insurer.
 
 ## The problem
@@ -65,13 +65,14 @@ sequenceDiagram
     participant Pipeline
     participant DataOps
     participant UC as Unity Catalog
-    participant App
+    participant App as Review script (later the app)
     actor Engineer
     participant GitHub
-    Pipeline->>DataOps: Failed expectation
-    DataOps->>UC: Read failures, trace lineage, sample bad rows
+    Pipeline->>UC: Record evidence for the run
+    Engineer->>DataOps: Why did this check fail?
+    DataOps->>UC: Read failures, profile batches, sample bad rows, trace lineage
     UC-->>DataOps: Evidence
-    DataOps->>App: Root cause and proposed SQL fix
+    DataOps->>App: Save root cause and proposed SQL fix as pending
     App->>Engineer: Ask for approval
     alt Approved
         Engineer->>App: Approve
@@ -136,6 +137,41 @@ The paid loss ratio (written premium basis) is claims paid divided by premium wr
 incurred/earned loss ratio differs: it also counts money set aside for open claims, and only the
 premium for cover already provided.
 
+## DataOps agent
+
+The DataOps agent finds out why a data-quality check failed, or says that it does not know. It never
+changes data.
+
+1. After each pipeline run, a job records the evidence: which rows failed, which of them are new since
+   the last run, and how many rows each file held and how often it was loaded. Expectations cover
+   every claim so far, so old failures would otherwise hide new ones.
+2. The agent picks the check with the most new failures and calls four Unity Catalog functions through
+   managed MCP: `get_dq_failures`, `profile_batches`, `sample_bad_rows` and `trace_lineage`.
+3. Code says "not enough evidence" straight away if there are fewer than five new failing rows, no lineage
+   yet, or no raw rows or batch counts to compare.
+4. Otherwise one model call reads the evidence and lists every known cause that fits. If two causes fit,
+   or none does, the answer is again "not enough evidence".
+5. Code checks each claim against the tool result it points to, and drops claims whose figures are not
+   there. The proposed SQL is parsed, never run.
+6. A report with a fix is saved as pending. Only a person can approve it, and only approval opens a
+   GitHub issue.
+
+The known causes are a late reference file, a file sent twice, a load repeated without cleanup, a changed
+source format, an incomplete file, and a change in our own code. The definitions were drafted with AI
+assistance, and the repository owner chose the causes from their own experience.
+
+Real incidents are rare, so a generator produces each cause on demand with a known answer. The files
+go through the pipeline's own checks, but never into its tables.
+
+To review proposals:
+
+```powershell
+python scripts/review_proposals.py list
+python scripts/review_proposals.py show <proposal-id>
+python scripts/review_proposals.py approve <proposal-id>   # asks you to type the ID, then opens an issue
+python scripts/review_proposals.py reject <proposal-id>
+```
+
 ## Routing
 
 The supervisor decides which agents answer a question.
@@ -159,9 +195,9 @@ The supervisor decides which agents answer a question.
 
 If the model call fails, the Analyst and the Policy agent both run, and the recorded reason says so.
 
-The DataOps agent is still a stub, so its questions are routed but not answered yet.
-
 ## Security
+
+### Analyst: SQL written by a model
 
 The Analyst runs SQL that a model wrote, so three layers limit what a query can do:
 
@@ -189,6 +225,34 @@ A second review then tested the allowlist. `SELECT TRANSFORM(...) USING '<comman
 operating-system command, passed because the parsing library does not treat it as a function. The
 warehouse refused to run it. The parser now rejects it, and runs every check again on the SQL it
 generates, because that is what is actually sent.
+
+### DataOps: rows written by outsiders, and an approval step
+
+Failing rows come from files that other people send, so a row can contain text aimed at the model.
+
+| Layer | What it does | What it does not cover |
+|---|---|---|
+| Separate identity | The agent's service principal may run the four triage functions. Databricks denies it the project's tables and the proposals table | `workspace.default` and `system.ai`, which Databricks opens to every workspace user |
+| Fixed calls | Code chooses the tools and their arguments. The model cannot call anything | A misleading diagnosis |
+| Evidence check | Drops a claim whose figures, dates or names are not in its evidence | Claims without any detail to check |
+| Parse only | The proposed SQL is parsed and rewritten without comments. No code path runs it | Whether the fix is right |
+| Approval | A person types the proposal ID at a terminal before an issue opens | Other programs running as that person |
+
+**What a review found.** Nothing in a row or in the model's output got SQL run or an issue opened. The
+review did find ways to mislead the person approving, or to act on their computer, and all are fixed:
+
+- Proposed SQL could hide text off screen, or use control and look-alike characters to imitate the
+  review screen. Such SQL is now refused.
+- On Windows, a `gh.exe` planted in the current folder would have run on approval. The script now uses
+  only the one on `PATH`.
+- A test scenario could have become a real issue. Only proposals from real runs can be saved or approved.
+- Environment variables could have replaced the agent's restricted identity. The agent now refuses to
+  start if they are set.
+
+**What remains by design.** The approval step guards against the model and the data, not against
+someone who already controls the computer. Any program running as the approver could answer the prompt
+or change the proposals table. The agent saves proposals with the user's own login, because its
+restricted identity cannot write.
 
 ## Evaluation
 
@@ -237,7 +301,7 @@ that was labelled a fail, so it is too lenient on invented details. On nine answ
 Most of the gain came from reusing model clients instead of logging in again on every call. A
 smaller model, Gemma 3 12B, now rewrites and reranks, and the main model takes over if it fails.
 
-**Known limitations** (phase 4 work):
+**Known limitations:**
 
 - **Under-citing on multi-document answers.** The agent often answers correctly but cites only one
   of the sections it needed. Citation recall on the OWNER questions is 0.75.
@@ -271,8 +335,8 @@ One run over 20 draft questions written by Claude Code. There are no owner quest
 | p50 | 1.6 s | 8.9 s |
 | p95 | 4.4 s | 21.2 s |
 
-The whole-graph times leave out questions that the supervisor refused or sent to DataOps, because no
-working agent runs for them.
+The whole-graph times leave out questions that the supervisor refused, because no agent runs for them,
+and questions for DataOps, which was a stub at the time.
 
 The CI gate checks these results too: at least 0.95 for `sql_result_match`, `definition_used` and
 `routing_accuracy`, and 0.96 for `refusal_accuracy`.
@@ -292,6 +356,8 @@ databricks bundle deploy
 databricks bundle run daily_batch    # adds the next day's batch; use --params days=14 to add more
 databricks bundle run policy_index   # chunks the policy documents and syncs the index
 databricks bundle run semantic_layer # creates the metric views and loads the glossary
+databricks bundle run triage_tools     # creates the DataOps functions and tables
+databricks bundle run triage_scenarios # produces the test incidents
 ```
 
 To commit, stage your files and use the helper. It refuses if lint, formatting or a fast test fails:
@@ -307,9 +373,11 @@ pip install -e ".[agent,evals]"
 python evals/run_evals.py rag
 python evals/run_evals.py sql
 python evals/run_evals.py routing
+python evals/run_evals.py triage
 ```
 
-The Analyst needs a read-only identity first: see [tools/README.md](tools/README.md).
+The Analyst and the DataOps agent each need a restricted identity first: see
+[tools/README.md](tools/README.md).
 
 To write sample files locally instead:
 
@@ -327,8 +395,10 @@ python data/generate.py --out data/out --book-start 2026-12-01 --days 14
 | [rag/](rag/) | Policy document chunking and index sync |
 | [semantic/](semantic/) | Metric views and business glossary |
 | [config/](config/) | Search, index, warehouse and schema names |
-| [agent/](agent/) | Policy and Analyst agents, supervisor graph, model provider switch |
-| [tools/](tools/) | Policy search, read-only SQL, and Unity Catalog function stubs |
+| [triage/](triage/) | Jobs that record evidence, produce test incidents and create the DataOps functions |
+| [agent/](agent/) | The three agents, supervisor graph, proposals, model provider switch |
+| [tools/](tools/) | Policy search, read-only SQL, and the DataOps agent's Unity Catalog functions |
+| [scripts/](scripts/) | Commit helper, identity setup and proposal review |
 | [app/](app/) | Streamlit app skeleton |
 | [evals/](evals/) | Golden sets, metrics and the MLflow runner |
 | [docs/](docs/) | Policy documents, workspace check, exam map |

@@ -281,7 +281,7 @@ def run_routing(graph: bool = False) -> dict:
     """Score route() on the routing cases, one at a time so that the timings are realistic.
 
     With ``graph``, each question also goes through the whole supervisor to time it. DataOps
-    questions are routed but not timed end to end, because that agent is still a stub.
+    questions are routed but not run, because that agent would save proposals for approval.
     """
     import mlflow
 
@@ -298,23 +298,14 @@ def run_routing(graph: bool = False) -> dict:
         for case in cases:
             row = {k: case[k] for k in ("id", "status", "question")} | {"expected": case["agents"]}
 
-            def timed_route(question: str, row: dict = row) -> dict:
-                started = time.perf_counter()
-                plan = supervisor.check_plan(supervisor.route(question))
-                row["route_seconds"] = time.perf_counter() - started
-                row["plan"] = plan
-                return plan
-
-            if graph:
-                started = time.perf_counter()
-                try:
-                    state = supervisor.ask(case["question"], timed_route)
-                    row["graph_seconds"] = time.perf_counter() - started
-                    row["answer"], row["refused"] = state["answer"], state["refused"]
-                except NotImplementedError:
-                    row["answer"] = "The DataOps agent is still a stub."
-            else:
-                timed_route(case["question"])
+            started = time.perf_counter()
+            plan = supervisor.check_plan(supervisor.route(case["question"]))
+            row["route_seconds"] = time.perf_counter() - started
+            row["plan"] = plan
+            if graph and "dataops" not in plan["agents"]:
+                state = supervisor.ask(case["question"], lambda _, plan=plan: plan)
+                row["graph_seconds"] = time.perf_counter() - started
+                row["answer"], row["refused"] = state["answer"], state["refused"]
             score = routing_accuracy(case["agents"], row["plan"]["agents"])
             row["scores"] = {"routing_accuracy": score}
             rows.append(row)

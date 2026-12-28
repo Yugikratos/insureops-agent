@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
 import os
+import threading
 from collections.abc import Mapping
 from functools import lru_cache
 
@@ -14,6 +16,12 @@ from agent.settings import dataops_settings, profile_client
 TOOLS_SCHEMA = dataops_settings().tools_schema
 # The only functions this client will call, whatever else the schema or a model may name.
 TOOL_NAMES = frozenset({"get_dq_failures", "profile_batches", "sample_bad_rows", "trace_lineage"})
+ATTEMPTS = 2
+# The managed server gives up after 90 seconds. Waiting a little longer means that no call is
+# abandoned while the server still works on it: abandoned calls were seen running again and again,
+# and new calls then got no answer. One call at a time, for the same reason.
+SECONDS_PER_CALL = 120
+_one_at_a_time = threading.Lock()
 
 INTEGER_COLUMNS = {
     "failed_rows",
@@ -81,8 +89,39 @@ def call_tool(name: str, **arguments) -> list[dict]:
         raise ValueError(
             f"{name} is not a DataOps tool. Use one of: {', '.join(sorted(TOOL_NAMES))}"
         )
-    result = _client().call_tool(f"{TOOLS_SCHEMA.replace('.', '__')}__{name}", arguments)
-    return parse_result(result)
+    full_name = f"{TOOLS_SCHEMA.replace('.', '__')}__{name}"
+    with _one_at_a_time:
+        for attempt in range(ATTEMPTS):
+            last = attempt + 1 == ATTEMPTS
+            try:
+                result = asyncio.run(_send(full_name, arguments))
+            except Exception as error:
+                cause = _cause(error)
+                # The tools only read, so a failed call is safe to repeat, but not one that the
+                # server may still be running.
+                if last or cause == "TimeoutError":
+                    # The message can hold the workspace address, so only the type is kept.
+                    raise ToolError(f"The tool server could not be reached ({cause}).") from error
+                continue
+            if last or not _ran_out_of_time(result):
+                return parse_result(result)
+    raise AssertionError("unreachable")
+
+
+async def _send(name: str, arguments: dict):
+    return await asyncio.wait_for(_client().acall_tool(name, arguments), SECONDS_PER_CALL)
+
+
+def _cause(error: BaseException) -> str:
+    while isinstance(error, BaseExceptionGroup):
+        error = error.exceptions[0]
+    return type(error).__name__
+
+
+def _ran_out_of_time(result) -> bool:
+    """True if the server gave up waiting for compute to run the function."""
+    texts = [getattr(c, "text", None) or "" for c in (getattr(result, "content", None) or [])]
+    return bool(getattr(result, "isError", False)) and "timed out" in " ".join(texts)
 
 
 def parse_result(result) -> list[dict]:

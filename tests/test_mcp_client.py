@@ -1,3 +1,4 @@
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -76,11 +77,11 @@ def test_text_that_looks_like_a_number_or_boolean_stays_text():
 def test_call_uses_the_full_tool_name(monkeypatch):
     calls = []
 
-    def call(name, arguments):
+    async def call(name, arguments):
         calls.append((name, arguments))
         return result("[]")
 
-    monkeypatch.setattr(mcp_client, "_client", lambda: SimpleNamespace(call_tool=call))
+    monkeypatch.setattr(mcp_client, "_client", lambda: SimpleNamespace(acall_tool=call))
     assert call_tool("trace_lineage", table_name="c.s.t") == []
     assert calls == [("workspace__dev_insureops_tools__trace_lineage", {"table_name": "c.s.t"})]
 
@@ -95,3 +96,67 @@ def test_only_the_four_tools_can_be_called(monkeypatch, name):
 def test_profile_comes_from_the_environment():
     assert dataops_profile({}) == "insureops-dataops"
     assert dataops_profile({"DATABRICKS_DATAOPS_PROFILE": "other"}) == "other"
+
+
+class FlakyServer:
+    """Gives each outcome in turn: an exception to raise, a result to return, or None to hang."""
+
+    def __init__(self, *outcomes):
+        self.outcomes, self.calls = list(outcomes), 0
+
+    async def acall_tool(self, name, arguments):
+        self.calls += 1
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        if outcome is None:
+            await asyncio.sleep(60)
+        return outcome
+
+
+def reply(text, error=False):
+    return SimpleNamespace(
+        content=[SimpleNamespace(text=text)], isError=error, structuredContent=None
+    )
+
+
+def lost():
+    inner = ConnectionError("504 for url https://workspace.example/api")
+    return ExceptionGroup("unhandled errors in a TaskGroup", [inner])
+
+
+ONE_ROW = '{"is_truncated": false, "columns": ["run_id"], "rows": [["run-1"]]}'
+OUT_OF_TIME = "Error: Execution timed out after 90 seconds."
+
+
+@pytest.mark.parametrize("first", [lost(), reply(OUT_OF_TIME, error=True)])
+def test_a_lost_call_is_repeated(monkeypatch, first):
+    server = FlakyServer(first, reply(ONE_ROW))
+    monkeypatch.setattr(mcp_client, "_client", lambda: server)
+    assert mcp_client.call_tool("get_dq_failures", run_id="run-1") == [{"run_id": "run-1"}]
+    assert server.calls == 2
+
+
+def test_a_server_that_stays_away_is_a_tool_error_without_its_address(monkeypatch):
+    server = FlakyServer(lost(), lost())
+    monkeypatch.setattr(mcp_client, "_client", lambda: server)
+    with pytest.raises(mcp_client.ToolError, match="ConnectionError") as caught:
+        mcp_client.call_tool("trace_lineage", table_name="a.b.c")
+    assert "workspace.example" not in str(caught.value)
+
+
+def test_an_error_from_the_tool_itself_is_not_repeated(monkeypatch):
+    server = FlakyServer(reply("division by zero", error=True))
+    monkeypatch.setattr(mcp_client, "_client", lambda: server)
+    with pytest.raises(mcp_client.ToolError, match="division"):
+        mcp_client.call_tool("get_dq_failures", run_id="run-1")
+    assert server.calls == 1
+
+
+def test_a_call_that_never_returns_is_not_sent_again(monkeypatch):
+    server = FlakyServer(None, reply(ONE_ROW))
+    monkeypatch.setattr(mcp_client, "_client", lambda: server)
+    monkeypatch.setattr(mcp_client, "SECONDS_PER_CALL", 0.05)
+    with pytest.raises(mcp_client.ToolError, match="TimeoutError"):
+        mcp_client.call_tool("get_dq_failures", run_id="run-1")
+    assert server.calls == 1
