@@ -194,6 +194,11 @@ scores, and the results count it separately, because it says nothing about the a
 `evidence_validity` checks details, not logic: a claim without any figure or name passes. No metric covers the
 fixes, but the results show what the trial of each proposed query counted.
 
+The tool server answers only about 20 calls in 11 minutes, so the runner spreads them out, and one run of the
+development set takes about 45 minutes. With `--tools-once`, later runs reuse the tool answers of the first
+one, which also saves most of the daily quota. The recorded evidence of an incident is fixed, so the agent
+sees the same rows either way. The results say whether it was used.
+
 Results are recorded only for committed code, with the commit, each run on its own and each case on its own:
 `results/triage-DEV.json` and `results/triage-HELDOUT.json`. `results/triage-ALL.json` is the first scored run, from
 before the fixes. It is the baseline and is never written again.

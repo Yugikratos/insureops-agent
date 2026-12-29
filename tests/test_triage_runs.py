@@ -6,7 +6,16 @@ import pytest
 
 import run_evals
 from agent.mcp_client import ToolError
-from run_evals import clean_commit, patient, triage_cases, triage_results
+from run_evals import (
+    MAX_SESSIONS,
+    SESSION_SECONDS,
+    asked_once,
+    clean_commit,
+    paced,
+    patient,
+    triage_cases,
+    triage_results,
+)
 from triage_scorers import NOT_ENOUGH, TOOL_UNAVAILABLE, TRIAGE_METRICS
 
 
@@ -136,3 +145,28 @@ def test_a_long_outage_is_passed_on_to_the_agent_and_counted(monkeypatch):
     with pytest.raises(ToolError):
         patient(call, failed)("trace_lineage", run_id="run-1")
     assert len(calls) == 6 and failed == ["trace_lineage"]
+
+
+def test_a_call_waits_until_the_server_has_a_free_session(monkeypatch):
+    now, sent = [0.0], []
+    monkeypatch.setattr(run_evals.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(run_evals.time, "sleep", lambda seconds: now.append(now.pop() + seconds))
+    call = paced(lambda tool, **arguments: sent.append(now[0]))
+    for _ in range(MAX_SESSIONS + 2):
+        call("trace_lineage", run_id="run-1")
+        now.append(now.pop() + 5)
+    assert sent[:MAX_SESSIONS] == [5.0 * n for n in range(MAX_SESSIONS)]
+    # The next one waits for the end of the first session, and then a place is free every 5 seconds.
+    assert sent[MAX_SESSIONS:] == [SESSION_SECONDS, SESSION_SECONDS + 5]
+
+
+def test_the_tools_can_be_asked_once_for_all_runs():
+    call, calls = server([{"a": 1}], ToolError("down"), [{"a": 2}])
+    once = asked_once(call)
+    once("trace_lineage", run_id="run-1")[0]["a"] = "changed by the caller"
+    assert once("trace_lineage", run_id="run-1") == [{"a": 1}]
+    with pytest.raises(ToolError):
+        once("trace_lineage", run_id="run-2")
+    # A failed call is not an answer, so the next run asks again.
+    assert once("trace_lineage", run_id="run-2") == [{"a": 2}]
+    assert len(calls) == 3

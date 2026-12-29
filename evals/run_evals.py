@@ -16,12 +16,14 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import statistics
 import subprocess
 import sys
+import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -34,6 +36,10 @@ SUITES = ("sql", "rag", "routing", "triage")
 # The triage sets: the file with the cases, and the name of the recorded results. triage-ALL.json is
 # the first scored run, from before the fixes. It is kept as the baseline and never written again.
 TRIAGE_SETS = {"development": ("triage", "DEV"), "heldout": ("triage_heldout", "HELDOUT")}
+# The tool server opens a Spark session for every call and keeps it for about 11 minutes. With about
+# 20 of them open, a new call gets no answer (measured, see docs/workspace-check.md). So stay below.
+MAX_SESSIONS = 18
+SESSION_SECONDS = 11 * 60
 # Seconds to wait before repeating a triage tool call that failed.
 OUTAGE_PAUSES = (30, 60, 120, 240, 240)
 # After this many calls that never got an answer, the tool server is down and the suite stops.
@@ -370,12 +376,28 @@ def clean_commit(root: Path = GOLDEN.parents[1]) -> str | None:
     return git("rev-parse", "--short", "HEAD").strip()
 
 
+def paced(call: Callable[..., list[dict]]) -> Callable[..., list[dict]]:
+    """Hold a call back until the tool server has a free session for it."""
+    sent: deque[float] = deque()
+    one_at_a_time = threading.Lock()
+
+    def paced_call(tool: str, **arguments) -> list[dict]:
+        with one_at_a_time:
+            if len(sent) == MAX_SESSIONS:
+                time.sleep(max(0.0, sent.popleft() + SESSION_SECONDS - time.monotonic()))
+            sent.append(time.monotonic())
+            return call(tool, **arguments)
+
+    return paced_call
+
+
 def patient(call: Callable[..., list[dict]], failed: list[str]) -> Callable[..., list[dict]]:
     """Repeat a failed tool call after a pause.
 
-    The managed tool server is sometimes unreachable for minutes. Repeating a call cannot change a
-    diagnosis, because the recorded evidence is fixed. A call that never succeeds is passed on, so
-    that the agent reports the tool as unavailable, and its name is added to ``failed``.
+    The tool server has no free session for minutes if something else used them. Repeating a call
+    cannot change a diagnosis, because the recorded evidence is fixed. A call that never succeeds is
+    passed on, so that the agent reports the tool as unavailable, and its name is added to
+    ``failed``.
     """
     from agent.mcp_client import ToolError
 
@@ -392,6 +414,23 @@ def patient(call: Callable[..., list[dict]], failed: list[str]) -> Callable[...,
         raise AssertionError("unreachable")
 
     return patient_call
+
+
+def asked_once(call: Callable[..., list[dict]]) -> Callable[..., list[dict]]:
+    """Ask the tool server once for each call, and give the same answer in later runs.
+
+    The recorded evidence of an incident does not change, so asking again would return the same
+    rows. It would only use more of the daily quota.
+    """
+    answers: dict[tuple, list[dict]] = {}
+
+    def call_once(tool: str, **arguments) -> list[dict]:
+        key = (tool, *sorted(arguments.items()))
+        if key not in answers:
+            answers[key] = call(tool, **arguments)
+        return copy.deepcopy(answers[key])
+
+    return call_once
 
 
 def triage_results(runs: list[list[dict]], mlflow_run_ids: list[str]) -> dict:
@@ -431,7 +470,7 @@ def triage_results(runs: list[list[dict]], mlflow_run_ids: list[str]) -> dict:
     }
 
 
-def run_triage(name: str = "development", repeats: int = 1) -> dict:
+def run_triage(name: str = "development", repeats: int = 1, tools_once: bool = False) -> dict:
     """Score the DataOps agent on one set of incidents, several times in a row.
 
     Nothing is saved as a proposal. The results are recorded only if the code is committed, so that
@@ -452,7 +491,9 @@ def run_triage(name: str = "development", repeats: int = 1) -> dict:
     use_experiment()
     model = LLMSettings.from_env().model
     outages: list[str] = []
-    dataops.call_tool = patient(dataops.call_tool, outages)
+    dataops.call_tool = patient(paced(dataops.call_tool), outages)
+    if tools_once:
+        dataops.call_tool = asked_once(dataops.call_tool)
 
     def run_case(case: dict) -> dict:
         if len(outages) >= MAX_OUTAGES:
@@ -492,7 +533,7 @@ def run_triage(name: str = "development", repeats: int = 1) -> dict:
     results = triage_results(runs, run_ids)
     if commit:
         summary = results.pop("summary")
-        extra = {"commit": commit, "model": model} | results
+        extra = {"commit": commit, "model": model, "tools_asked_once": tools_once} | results
         save_results("triage", TRIAGE_SETS[name][1], summary, run_ids[0], **extra)
         results["summary"] = summary
     return results
@@ -511,9 +552,12 @@ def main() -> None:
     parser.add_argument("--graph", action="store_true", help="Routing: also time the whole graph")
     parser.add_argument("--set", choices=TRIAGE_SETS, default="development", help="Triage only")
     parser.add_argument("--runs", type=int, default=1, help="Triage: how often to run the set")
+    parser.add_argument(
+        "--tools-once", action="store_true", help="Triage: later runs reuse the first tool answers"
+    )
     args = parser.parse_args()
     if args.suite == "triage":
-        result = run_triage(args.set, args.runs)
+        result = run_triage(args.set, args.runs, args.tools_once)
     elif args.suite == "sql":
         result = run_sql(args.status)
     elif args.suite == "routing":
