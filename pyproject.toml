@@ -28,7 +28,10 @@ agent = [
     "langchain-anthropic>=1.9",
     "langgraph>=1.3",
 ]
-evals = ["mlflow[databricks]>=3"]
+evals = [
+    "faker>=30",  # the triage cases are made by the data generator
+    "mlflow[databricks]>=3",
+]
 # For tests/test_triage_evidence.py, which also needs Java 17.
 spark = ["pyspark==4.0.1"]
 
