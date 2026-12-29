@@ -42,7 +42,11 @@ CLAIMS_WARN = {
 
 # Checked per batch, not per row, by triage/evidence.py: every row of a cut-off file can be valid.
 BATCH_ROW_COUNT_RULE = "batch_row_count_normal"
-MIN_SHARE_OF_USUAL_ROWS = 0.5
+# The owner's limits, compared with the median of recent good batches (triage/batch_sizes.py).
+MIN_SHARE_OF_USUAL_ROWS = 0.5  # below this the check fails
+WARN_SHARE_OF_USUAL_ROWS = 0.8  # from there to below this it is only a warning
+RECENT_BATCHES = 14
+MIN_GOOD_BATCHES = 3  # with fewer, there is not enough history to judge a size
 
 # Generator issue -> the rule that must catch it.
 ISSUE_TO_RULE = {

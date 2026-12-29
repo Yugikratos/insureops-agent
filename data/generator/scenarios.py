@@ -293,7 +293,7 @@ def answers() -> list[dict]:
     return [
         {
             "id": f"triage-{n:02d}",
-            "status": "DRAFT",
+            "status": "DEVELOPMENT",
             "run_id": s.run_id,
             "failed_rule": s.failed_rule,
             "root_cause": s.root_cause,

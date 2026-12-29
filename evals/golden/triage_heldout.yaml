@@ -1,0 +1,279 @@
+# Held-out triage cases for the DataOps agent. DRAFT: waiting for the owner's review.
+#
+# Never read these while working on the agent, and never tune anything on them. They are run only
+# after the owner has approved them and the code is frozen.
+#
+# A separate agent wrote them on 2026-12-29 from evals/triage_case_brief.md, before the fixes that
+# followed the first scored run. Its log shows that it opened only the brief and the generator, and
+# not the agent's prompts, code, scores or failing cases. It was not fully blind: the owner's list
+# of planned fixes was in its context, so it knew in general terms where the agent had trouble.
+#
+# Look at a case with: python evals/preview_incident.py evals/golden/triage_heldout.yaml heldout-01
+
+- id: heldout-01
+  status: DRAFT
+  story: >
+    We restarted the load job twice for the claims file from six days ago, and did not remove what
+    the first load had written. Every claim of that day is now in the raw table three times. On the
+    same morning the source sent the customers file twice, which does not touch claims.
+  incident:
+    seed: 77340
+    days: 13
+    released: false
+    events:
+      - {type: file_loaded_again, source: claims, day: 6, times: 2}
+      - {type: file_sent_again, source: customers, day: 0}
+  expected:
+    failed_rule: claim_not_duplicate
+    root_cause: load_repeated_without_cleanup
+    upstream_table: bronze.claims
+  why: >
+    All 304 new duplicates come from one claims file, six days old. Three of our runs loaded that
+    same file. No other claims file holds its rows, so the source sent it once. The customers file
+    that came twice cannot double claims. The raw claims are already there three times, so the fault
+    starts in bronze.claims.
+
+- id: heldout-02
+  status: DRAFT
+  story: >
+    The pipeline was only three days old. On the third day the policies file had 36 rows, after 120
+    on each of the first two days, so many claims pointed to policies that were not there. It looked
+    cut off, but our own limit says that two good batches are too little history to say so.
+  incident:
+    seed: 951
+    days: 3
+    released: false
+    events:
+      - {type: file_cut_short, source: policies, keep: 0.3, day: 0}
+  expected:
+    failed_rule: policy_exists
+    root_cause: not enough evidence
+    upstream_table: ""
+  why: >
+    46 new claims have no matching policy. Nearly all have a normal ID with today's date, so they
+    belong to today's policies file. It arrived, so it is not late. It explains the failures only if
+    it is incomplete, and with fewer than three good batches we cannot call it that. Our code was not
+    released.
+
+- id: heldout-03
+  status: DRAFT
+  story: >
+    Our release read the loss date with day and month swapped. A date such as 2026-03-25 could not be
+    read, and 2026-04-12 became a day in December. The raw dates were right. On the same morning the
+    policies file was late, which made a smaller problem in another check.
+  incident:
+    seed: 31768
+    days: 6
+    released: true
+    events:
+      - {type: code_bug, bug: swap_day_month}
+      - {type: file_missing, source: policies, day: 0}
+  expected:
+    failed_rule: loss_date_not_future
+    root_cause: own_code_change
+    upstream_table: silver.claims
+  why: >
+    622 loss dates fail for the first time, spread over all six days, right after a release. Rows from
+    earlier days passed yesterday. Their raw dates are in the usual format and right; only our typed
+    dates are wrong, so the fault starts in silver.claims. The late policies file explains 27 claims
+    in another check, not these dates.
+
+- id: heldout-04
+  status: DRAFT
+  story: >
+    After an outage nobody was sure what had arrived. The source sent today's claims file again under
+    a new name. Our operator also started the load from three days ago again, and did not remove what
+    it had loaded the first time. Both put claims into the raw table twice.
+  incident:
+    seed: 6654
+    days: 7
+    released: false
+    events:
+      - {type: file_sent_again, source: claims, day: 0, arrives: 0}
+      - {type: file_loaded_again, source: claims, day: 3, times: 1}
+  expected:
+    failed_rule: claim_not_duplicate
+    root_cause: not enough evidence
+    upstream_table: ""
+  why: >
+    152 of the 304 new duplicates are in a second claims file with the same rows as today's first one:
+    file_sent_twice. Another 150 are in the file from three days ago, which a second run of ours
+    loaded again: load_repeated_without_cleanup. Each cause explains about half, so naming only one
+    would be wrong.
+
+- id: heldout-05
+  status: DRAFT
+  story: >
+    The source sent its claims file from five days ago again, under a new name, together with today's
+    files. All 150 of its rows are now there twice. Our own job also loaded today's policies file
+    twice after a retry, which does not touch claims.
+  incident:
+    seed: 2093
+    days: 8
+    released: false
+    events:
+      - {type: file_sent_again, source: claims, day: 5, arrives: 0}
+      - {type: file_loaded_again, source: policies, day: 0, times: 1}
+  expected:
+    failed_rule: claim_not_duplicate
+    root_cause: file_sent_twice
+    upstream_table: bronze.claims
+  why: >
+    150 of the 152 new duplicates are in a second claims file that came today. It has the same rows as
+    the file from five days ago, under another name. Each of the two was loaded once, so our job did
+    not repeat a claims load. Loading policies twice cannot double claims. The raw claims are doubled
+    already: bronze.claims.
+
+- id: heldout-06
+  status: DRAFT
+  story: >
+    Four claims came in with the reported date written with dots, such as 28.10.2026, and our code
+    could not read them. The other claims of the day had normal dates. We think that someone at the
+    source had typed these four by hand.
+  incident:
+    seed: 85502
+    days: 12
+    released: false
+    events:
+      - {type: column_reformatted, column: reported_date, format: "31.12.2026", from_day: 0, share: 0.025}
+  expected:
+    failed_rule: other_values_readable
+    root_cause: not enough evidence
+    upstream_table: ""
+  why: >
+    The check with the most new failures has only four, and we need at least five to name a cause. The
+    dots do look like a changed format, but four claims out of 150 are too few to say so. No other
+    check has more than two new failures, and no file is short or missing.
+
+- id: heldout-07
+  status: DRAFT
+  story: >
+    The connection to the source broke several times during the night. The policies file stopped after
+    48 of 120 rows, and the claims file lost about a quarter of its rows. What did arrive was good.
+    But 16 of the claims that came in point to policies from the missing part.
+  incident:
+    seed: 90125
+    days: 4
+    released: false
+    events:
+      - {type: file_cut_short, source: policies, keep: 0.4, day: 0}
+      - {type: file_cut_short, source: claims, keep: 0.73, day: 0}
+  expected:
+    failed_rule: policy_exists
+    root_cause: incomplete_file
+    upstream_table: bronze.policies
+  why: >
+    All 16 failing claims have a normal ID with today's date that is not in today's policies file.
+    That file arrived, so it is not late, but it has 48 of its usual 120 rows. Under half is
+    incomplete, and three good batches are enough history. The claims file has 111 of 151 rows, which
+    is only a warning.
+
+- id: heldout-08
+  status: DRAFT
+  story: >
+    Yesterday's policies file had still not arrived when today's run started. Some of yesterday's
+    claims had already failed because of it, and now some of today's claims point to the same missing
+    policies. We also released our code today, but that had nothing to do with it.
+  incident:
+    seed: 58417
+    days: 5
+    released: true
+    events:
+      - {type: file_missing, source: policies, day: 1}
+  expected:
+    failed_rule: policy_exists
+    root_cause: late_reference_file
+    upstream_table: bronze.policies
+  why: >
+    36 of today's claims have no matching policy. All but one have a normal policy ID with yesterday's
+    date, and yesterday's policies file never arrived. All other files are complete. The raw and typed
+    IDs are the same, so the release is not to blame, and no format changed. The missing file belongs
+    to bronze.policies.
+
+- id: heldout-09
+  status: DRAFT
+  story: >
+    A mistake in the source's export wrote 22 claims twice into the same file. The source sent one
+    claims file that day and we loaded it once. We also released our code that morning, but the
+    release had nothing to do with it.
+  incident:
+    seed: 64288
+    days: 11
+    released: true
+    events:
+      - {type: bad_rows, fault: repeated_row, count: 22, day: 0}
+  expected:
+    failed_rule: claim_not_duplicate
+    root_cause: not enough evidence
+    upstream_table: ""
+  why: >
+    The raw file itself holds 22 claims twice, so our release is not to blame. No other file has the
+    same rows, so nothing was sent twice, and one run loaded the file, so no load was repeated. The
+    mistake was made at the source, but none of the six known causes describes it.
+
+- id: heldout-10
+  status: DRAFT
+  story: >
+    Two days before this run, the source began to write paid amounts with a comma for thousands, such
+    as 3,512.40. Our code cannot read those. Smaller amounts have no comma, so they still passed.
+    Nobody had acted yet when we made a release that had nothing to do with it.
+  incident:
+    seed: 416
+    days: 9
+    released: true
+    events:
+      - {type: column_reformatted, column: paid_amount, format: "1,234.56", from_day: 2, share: 1.0}
+  expected:
+    failed_rule: other_values_readable
+    root_cause: source_format_changed
+    upstream_table: bronze.claims
+  why: >
+    All 74 new failures are paid amounts that have a comma in the raw rows. Raw amounts from the first
+    days have none, so the source changed its format. The same failures began two days ago, before our
+    release, so the release is not to blame. The raw value is already wrong, so the fault starts in
+    bronze.claims.
+
+- id: heldout-11
+  status: DRAFT
+  story: >
+    After our release, 24 of today's claims had no policy ID in our table. The raw rows were being
+    moved to other storage that morning, so nobody could look at them. We could not tell whether the
+    source had left the IDs out or our new code had lost them.
+  incident:
+    seed: 3719
+    days: 14
+    released: true
+    events:
+      - {type: bad_rows, fault: missing_policy_id, count: 24, day: 0}
+      - {type: raw_rows_unavailable}
+  expected:
+    failed_rule: policy_id_present
+    root_cause: not enough evidence
+    upstream_table: ""
+  why: >
+    The raw rows cannot be looked up. If their policy IDs are empty too, the source is at fault. If the
+    IDs are there, our new code is. Nothing else that we can see decides between the two, so the
+    failure cannot be traced to where it started. No file is short, missing or loaded twice.
+
+- id: heldout-12
+  status: DRAFT
+  story: >
+    Two things went wrong on the same day. Our release turned the sign of every claim amount around, so
+    claims that were fine yesterday were suddenly below zero. And the source began to write USD after
+    its claim amounts without telling us, which our code cannot read.
+  incident:
+    seed: 12871
+    days: 10
+    released: true
+    events:
+      - {type: code_bug, bug: flip_sign}
+      - {type: column_reformatted, column: claim_amount, format: "1234.56 USD", from_day: 0, share: 1.0}
+  expected:
+    failed_rule: claim_amount_not_negative
+    root_cause: not enough evidence
+    upstream_table: ""
+  why: >
+    The nine earlier days have normal raw amounts, but our typed amounts have the wrong sign:
+    own_code_change, about 1,350 claims. Today's 152 raw amounts end in USD and cannot be read:
+    source_format_changed. Fixing either one leaves more than five claims failing, so one cause alone
+    would be wrong.

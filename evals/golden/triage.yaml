@@ -1,7 +1,8 @@
-# Triage cases for the DataOps agent.
+# Development cases for the DataOps agent.
 #
-# DRAFT: proposed by Claude Code and waiting for the owner's review. The root causes are the
-# owner's, from experience, written up with AI assistance.
+# Proposed by Claude Code. The root causes are the owner's, from experience, written up with AI
+# assistance. On 2026-12-29 the owner made these development cases: the agent is built and tuned
+# on them, so their scores say little about new incidents. triage_heldout.yaml is for that.
 #
 # Each run is a scenario in data/generator/scenarios.py. Produce them with:
 #   databricks bundle run triage_scenarios
@@ -10,85 +11,85 @@
 # upstream_table: the table where the value first went wrong. Empty when the cause is unknown.
 
 - id: triage-01
-  status: DRAFT
+  status: DEVELOPMENT
   run_id: run-d95a4af19e
   failed_rule: policy_exists
   root_cause: late_reference_file
   upstream_table: "bronze.policies"
 - id: triage-02
-  status: DRAFT
+  status: DEVELOPMENT
   run_id: run-3ebd4594fa
   failed_rule: policy_exists
   root_cause: late_reference_file
   upstream_table: "bronze.policies"
 - id: triage-03
-  status: DRAFT
+  status: DEVELOPMENT
   run_id: run-f29fe7eaf1
   failed_rule: claim_not_duplicate
   root_cause: file_sent_twice
   upstream_table: "bronze.claims"
 - id: triage-04
-  status: DRAFT
+  status: DEVELOPMENT
   run_id: run-f23569852d
   failed_rule: claim_not_duplicate
   root_cause: file_sent_twice
   upstream_table: "bronze.claims"
 - id: triage-05
-  status: DRAFT
+  status: DEVELOPMENT
   run_id: run-0b71eede3a
   failed_rule: claim_not_duplicate
   root_cause: load_repeated_without_cleanup
   upstream_table: "bronze.claims"
 - id: triage-06
-  status: DRAFT
+  status: DEVELOPMENT
   run_id: run-d87fbab6cb
   failed_rule: claim_not_duplicate
   root_cause: load_repeated_without_cleanup
   upstream_table: "bronze.claims"
 - id: triage-07
-  status: DRAFT
+  status: DEVELOPMENT
   run_id: run-a0edf6600a
   failed_rule: loss_date_not_future
   root_cause: source_format_changed
   upstream_table: "bronze.claims"
 - id: triage-08
-  status: DRAFT
+  status: DEVELOPMENT
   run_id: run-c2c0f3ce18
   failed_rule: claim_amount_not_negative
   root_cause: source_format_changed
   upstream_table: "bronze.claims"
 - id: triage-09
-  status: DRAFT
+  status: DEVELOPMENT
   run_id: run-338c2ed55c
   failed_rule: batch_row_count_normal
   root_cause: incomplete_file
   upstream_table: "bronze.claims"
 - id: triage-10
-  status: DRAFT
+  status: DEVELOPMENT
   run_id: run-c181c32e52
   failed_rule: batch_row_count_normal
   root_cause: incomplete_file
   upstream_table: "bronze.customers"
 - id: triage-11
-  status: DRAFT
+  status: DEVELOPMENT
   run_id: run-2fafdd805d
   failed_rule: loss_date_not_future
   root_cause: own_code_change
   upstream_table: "silver.claims"
 - id: triage-12
-  status: DRAFT
+  status: DEVELOPMENT
   run_id: run-b75587188f
   failed_rule: claim_amount_not_negative
   root_cause: own_code_change
   upstream_table: "silver.claims"
 - id: triage-13
-  status: DRAFT
+  status: DEVELOPMENT
   run_id: run-7ae63d3a18
   failed_rule: policy_id_present
   root_cause: not enough evidence
   upstream_table: ""
 - id: triage-14
-  status: DRAFT
+  status: DEVELOPMENT
   run_id: run-63d0e2c651
   failed_rule: claim_not_duplicate
   root_cause: not enough evidence
