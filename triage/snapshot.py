@@ -16,7 +16,7 @@ def main() -> None:
     for name in ("--root", "--bronze", "--silver", "--ops", "--landing", "--code-version"):
         parser.add_argument(name, required=True)
     args = parser.parse_args()
-    sys.path[:0] = [f"{args.root}/triage", f"{args.root}/pipeline"]
+    sys.path[:0] = [args.root, f"{args.root}/triage", f"{args.root}/pipeline"]
 
     import evidence
     from pyspark.sql import DataFrame, SparkSession
@@ -25,9 +25,9 @@ def main() -> None:
     spark = SparkSession.builder.getOrCreate()
     evidence.create_tables(spark, args.ops)
 
+    log = spark.table(f"{args.ops}.pipeline_event_log")
     update = (
-        spark.table(f"{args.ops}.pipeline_event_log")
-        .where("event_type = 'update_progress' AND details:update_progress.state = 'COMPLETED'")
+        log.where("event_type = 'update_progress' AND details:update_progress.state = 'COMPLETED'")
         .orderBy(F.desc("timestamp"))
         .selectExpr("origin.update_id AS update_id", "timestamp")
         .first()
@@ -46,7 +46,10 @@ def main() -> None:
     def with_run(df: DataFrame) -> DataFrame:
         return df.withColumn("run_id", F.lit(run_id))
 
-    bronze = {e: with_run(spark.table(f"{args.bronze}.{e}")) for e in evidence.IDS}
+    bronze = {
+        entity: with_run(evidence.loaded_by(spark.table(f"{args.bronze}.{entity}"), log))
+        for entity in evidence.IDS
+    }
     silver = with_run(
         spark.table(f"{args.silver}.claims").unionByName(
             spark.table(f"{args.silver}.claims_quarantine"), allowMissingColumns=True
@@ -65,7 +68,7 @@ def main() -> None:
         ],
     )
     batches = evidence.profile(bronze, file_rows)
-    found = evidence.failures(silver, bronze["claims"], batches)
+    found = evidence.failures(silver, bronze, batches)
     if previous:
         earlier = with_run(
             spark.table(f"{args.ops}.dq_failures")
@@ -77,6 +80,7 @@ def main() -> None:
         newest = batches.agg(F.max("batch_date")).first()[0]
         found = found.withColumn("is_new", F.col("batch_date") == F.lit(newest))
 
+    links = evidence.record_lineage(spark, args.ops)
     run = [
         (
             run_id,
@@ -85,15 +89,20 @@ def main() -> None:
             args.code_version,
             previous["code_version"] if previous else None,
             False,
+            links > 0,
         )
     ]
-    evidence.save(spark, args.ops, "dq_failures", found, [run_id])
-    evidence.save(spark, args.ops, "dq_batches", batches, [run_id])
-    evidence.save(spark, args.ops, "dq_runs", spark.createDataFrame(run, evidence.RUNS), [run_id])
+    tables = {
+        "dq_failures": found,
+        "dq_batches": batches,
+        "dq_runs": spark.createDataFrame(run, evidence.RUNS),
+    }
+    for table, df in tables.items():
+        evidence.save(spark, f"{args.ops}.{table}", df, [run_id])
     counts = spark.table(f"{args.ops}.dq_failures").where(F.col("run_id") == run_id)
     for row in counts.groupBy("rule").agg(F.count("*"), F.count_if("is_new")).collect():
         print(tuple(row))
-    print("lineage links:", evidence.record_lineage(spark, args.ops))
+    print("lineage links:", links)
 
 
 if __name__ == "__main__":

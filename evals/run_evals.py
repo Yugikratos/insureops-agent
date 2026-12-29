@@ -8,7 +8,8 @@ Examples:
     python evals/run_evals.py rag --status OWNER
     python evals/run_evals.py sql
     python evals/run_evals.py routing --graph
-    python evals/run_evals.py triage
+    python evals/run_evals.py triage --runs 3
+    python evals/run_evals.py triage --set heldout --runs 3
     python evals/run_evals.py rag --retrieval-only --label query-rewrite
 """
 
@@ -17,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -29,8 +31,13 @@ import yaml
 
 GOLDEN = Path(__file__).parent / "golden"
 SUITES = ("sql", "rag", "routing", "triage")
+# The triage sets: the file with the cases, and the name of the recorded results. triage-ALL.json is
+# the first scored run, from before the fixes. It is kept as the baseline and never written again.
+TRIAGE_SETS = {"development": ("triage", "DEV"), "heldout": ("triage_heldout", "HELDOUT")}
 # Seconds to wait before repeating a triage tool call that failed.
 OUTAGE_PAUSES = (30, 60, 120, 240, 240)
+# After this many calls that never got an answer, the tool server is down and the suite stops.
+MAX_OUTAGES = 3
 
 
 def load_cases(suite: str) -> list[dict]:
@@ -338,81 +345,157 @@ def run_routing(graph: bool = False) -> dict:
     return {"summary": summary, **extra}
 
 
-def run_triage() -> dict:
-    """Score the DataOps agent on the scenarios. Nothing is saved as a proposal.
+def triage_cases(name: str) -> list[dict]:
+    """The cases of one set, each with the run that holds its evidence."""
+    from preview_incident import incidents
 
-    The managed tool server is sometimes unreachable for minutes, and a missing answer looks just
-    like a correct refusal. So a failed tool call is repeated after a pause, which cannot change a
-    diagnosis because the recorded evidence is fixed. If it still fails, no results are saved.
+    cases = load_cases(TRIAGE_SETS[name][0])
+    if name == "heldout" and any(c["status"] != "APPROVED" for c in cases):
+        raise SystemExit("The owner has not approved the held-out cases yet.")
+    return [c | {"run_id": incidents.parse(c["id"], c["incident"]).run_id} for c in cases]
+
+
+def clean_commit(root: Path = GOLDEN.parents[1]) -> str | None:
+    """The commit that is being measured, or None if the code has changes that are in no commit."""
+
+    def git(*arguments: str) -> str:
+        done = subprocess.run(["git", *arguments], cwd=root, capture_output=True, text=True)
+        if done.returncode:
+            raise SystemExit(f"git {arguments[0]} failed")
+        return done.stdout
+
+    changes = [line[3:] for line in git("status", "--porcelain", "-uall").splitlines()]
+    if any(not path.startswith("evals/results/") for path in changes):
+        return None
+    return git("rev-parse", "--short", "HEAD").strip()
+
+
+def patient(call: Callable[..., list[dict]], failed: list[str]) -> Callable[..., list[dict]]:
+    """Repeat a failed tool call after a pause.
+
+    The managed tool server is sometimes unreachable for minutes. Repeating a call cannot change a
+    diagnosis, because the recorded evidence is fixed. A call that never succeeds is passed on, so
+    that the agent reports the tool as unavailable, and its name is added to ``failed``.
+    """
+    from agent.mcp_client import ToolError
+
+    def patient_call(tool: str, **arguments) -> list[dict]:
+        for pause in (*OUTAGE_PAUSES, None):
+            try:
+                return call(tool, **arguments)
+            except ToolError as error:
+                print(f"{tool} failed: {error}", file=sys.stderr, flush=True)
+                if pause is None:
+                    failed.append(tool)
+                    raise
+            time.sleep(pause)
+        raise AssertionError("unreachable")
+
+    return patient_call
+
+
+def triage_results(runs: list[list[dict]], mlflow_run_ids: list[str]) -> dict:
+    """The record of a set: all runs together, each run on its own, and each case on its own."""
+    from triage_scorers import TOOL_UNAVAILABLE, TRIAGE_METRICS
+
+    def unavailable(rows: list[dict]) -> int:
+        return sum(r["report"]["root_cause"] == TOOL_UNAVAILABLE for r in rows)
+
+    cases = []
+    for rows in zip(*runs, strict=True):
+        scores = {m: [r["scores"][m] for r in rows] for m in TRIAGE_METRICS}
+        line = {
+            "id": rows[0]["id"],
+            "expected": rows[0]["expected"]["root_cause"],
+            "answers": [r["report"]["root_cause"] for r in rows],
+            "scores": {m: s for m, s in scores.items() if any(x is not None for x in s)},
+        }
+        if any(r["reasons"] for r in rows):
+            line["reasons"] = [r["reasons"] for r in rows]
+        if any(r["report"]["sql_test"] for r in rows):
+            line["sql_tests"] = [r["report"]["sql_test"] for r in rows]
+        cases.append(line)
+    everything = [row for rows in runs for row in rows]
+    return {
+        "summary": summarise(everything, TRIAGE_METRICS),
+        "tool_unavailable": unavailable(everything),
+        "runs": [
+            {
+                "mlflow_run_id": run_id,
+                "tool_unavailable": unavailable(rows),
+                "summary": summarise(rows, TRIAGE_METRICS),
+            }
+            for rows, run_id in zip(runs, mlflow_run_ids, strict=True)
+        ],
+        "cases": cases,
+    }
+
+
+def run_triage(name: str = "development", repeats: int = 1) -> dict:
+    """Score the DataOps agent on one set of incidents, several times in a row.
+
+    Nothing is saved as a proposal. The results are recorded only if the code is committed, so that
+    they always belong to one version of it.
     """
     import mlflow
 
     from agent.agents import dataops
-    from agent.mcp_client import ToolError
     from agent.settings import LLMSettings
-    from triage_scorers import NOT_ENOUGH, TRIAGE_METRICS, score_triage
+    from triage_scorers import score_triage
 
+    cases = triage_cases(name)
+    commit = clean_commit()
+    if commit is None:
+        if name == "heldout":
+            raise SystemExit("Commit the code first: the held-out set measures one fixed version.")
+        print("The code has uncommitted changes, so nothing will be recorded.", file=sys.stderr)
     use_experiment()
-    cases = load_cases("triage")
-    call_tool, tool_errors = dataops.call_tool, []
-
-    def watched_call(tool: str, **arguments) -> list[dict]:
-        for pause in (*OUTAGE_PAUSES, None):
-            try:
-                return call_tool(tool, **arguments)
-            except ToolError as error:
-                print(f"{tool} failed: {error}", file=sys.stderr, flush=True)
-                if pause is None:
-                    tool_errors.append(f"{tool}: {error}")
-                    raise
-            time.sleep(pause)
-
-    dataops.call_tool = watched_call
+    model = LLMSettings.from_env().model
+    outages: list[str] = []
+    dataops.call_tool = patient(dataops.call_tool, outages)
 
     def run_case(case: dict) -> dict:
-        if tool_errors:
-            raise SystemExit(f"Stopped, nothing recorded. {tool_errors[0]}")
+        if len(outages) >= MAX_OUTAGES:
+            raise SystemExit("The tool server does not answer. Stopped, and nothing was recorded.")
         # Only the run is given: finding the failed rule is part of the task.
         report, evidence = dataops.triage_with_evidence(case["run_id"])
         trace_id = mlflow.get_last_active_trace_id(thread_local=True)
         report = report.model_dump(mode="json")
-        evidence = [e if isinstance(e, dict) else e.model_dump(mode="json") for e in evidence]
+        evidence = [e.model_dump(mode="json") for e in evidence]
         scores, reasons = score_triage(case, report, evidence)
-        row = {**case, "report": report, "scores": scores, "reasons": reasons}
+        row = {k: case[k] for k in ("id", "run_id", "expected")}
+        row |= {"report": report, "scores": scores, "reasons": reasons}
         print(json.dumps(row, ensure_ascii=False, default=str), flush=True)
         return row | {"evidence_items": evidence, "trace_id": trace_id}
 
-    with mlflow.start_run(run_name="triage") as run:
-        mlflow.log_params({"model": LLMSettings.from_env().model, "cases": len(cases)})
-        mlflow.log_text(dataops.DIAGNOSIS_PROMPT, "triage_prompt.txt")
-        mlflow.log_artifact(str(GOLDEN / "triage.yaml"))
-        with ThreadPoolExecutor(3) as pool:
-            rows = list(pool.map(run_case, cases))
-        if tool_errors:
-            raise SystemExit(f"Stopped, nothing recorded. {tool_errors[0]}")
-        summary = summarise(rows, TRIAGE_METRICS)
-        groups = {
-            name: summarise(
-                [r for r in rows if (r["root_cause"] == NOT_ENOUGH) is refuse], TRIAGE_METRICS
-            )
-            for name, refuse in (("known_cause", False), ("not_enough_evidence", True))
-        }
-        failures = [
-            {"id": r["id"], "expected": r["root_cause"], "reasons": r["reasons"]}
-            for r in rows
-            if r["reasons"]
-        ]
-        mlflow.log_metrics({name: s["mean"] for name, s in summary.items()})
-        mlflow.log_text(
-            json.dumps({"summary": summary, "cases": rows}, default=str), "results.json"
-        )
-        extra = {"groups": groups, "failures": failures}
-        save_results("triage", None, summary, run.info.run_id, **extra)
-        mlflow.flush_trace_async_logging()
-        mlflow.MlflowClient().link_traces_to_run([r["trace_id"] for r in rows], run.info.run_id)
-        with ThreadPoolExecutor(3) as pool:
-            list(pool.map(partial(log_trace_scores, source_id="evals/triage_scorers.py"), rows))
-    return {"summary": summary, **extra}
+    runs, run_ids = [], []
+    for number in range(1, repeats + 1):
+        with mlflow.start_run(run_name=f"triage-{name}-{number}") as run:
+            mlflow.log_params({"model": model, "cases": len(cases), "commit": commit or "none"})
+            mlflow.log_text(dataops.DIAGNOSIS_PROMPT, "triage_prompt.txt")
+            mlflow.log_artifact(str(GOLDEN / f"{TRIAGE_SETS[name][0]}.yaml"))
+            with ThreadPoolExecutor(3) as pool:
+                rows = list(pool.map(run_case, cases))
+            runs.append(rows)
+            run_ids.append(run.info.run_id)
+            one = triage_results([rows], [run.info.run_id])
+            mlflow.log_metrics({metric: s["mean"] for metric, s in one["summary"].items()})
+            mlflow.log_metric("tool_unavailable", one["tool_unavailable"])
+            mlflow.log_text(json.dumps(one | {"cases": rows}, default=str), "results.json")
+            mlflow.flush_trace_async_logging()
+            # Worker threads do not see the active run, so link their traces to it here.
+            mlflow.MlflowClient().link_traces_to_run([r["trace_id"] for r in rows], run_ids[-1])
+            with ThreadPoolExecutor(3) as pool:
+                source = "evals/triage_scorers.py"
+                list(pool.map(partial(log_trace_scores, source_id=source), rows))
+
+    results = triage_results(runs, run_ids)
+    if commit:
+        summary = results.pop("summary")
+        extra = {"commit": commit, "model": model} | results
+        save_results("triage", TRIAGE_SETS[name][1], summary, run_ids[0], **extra)
+        results["summary"] = summary
+    return results
 
 
 def main() -> None:
@@ -426,9 +509,11 @@ def main() -> None:
     parser.add_argument("--label", default="check", help="Run name for --retrieval-only")
     parser.add_argument("--status", choices=("OWNER", "DRAFT"), help="Run only these questions")
     parser.add_argument("--graph", action="store_true", help="Routing: also time the whole graph")
+    parser.add_argument("--set", choices=TRIAGE_SETS, default="development", help="Triage only")
+    parser.add_argument("--runs", type=int, default=1, help="Triage: how often to run the set")
     args = parser.parse_args()
     if args.suite == "triage":
-        result = run_triage()
+        result = run_triage(args.set, args.runs)
     elif args.suite == "sql":
         result = run_sql(args.status)
     elif args.suite == "routing":

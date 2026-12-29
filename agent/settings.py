@@ -79,6 +79,7 @@ DATAOPS_CONFIG = RAG_CONFIG.parent / "dataops.yml"
 class DataOpsSettings:
     tools_schema: str
     ops_schema: str
+    scratch_schema: str
 
 
 @lru_cache(maxsize=1)

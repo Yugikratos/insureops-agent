@@ -10,7 +10,6 @@ import yaml
 from batch_sizes import judge
 
 from generator.incidents import NEWEST, build, parse
-from generator.scenarios import SCENARIOS
 from preview_incident import (
     CAUSES,
     TABLES,
@@ -20,7 +19,7 @@ from preview_incident import (
     problems_in_set,
     typed,
 )
-from run_evals import GOLDEN
+from run_evals import GOLDEN, load_cases
 
 DAY = NEWEST.isoformat()
 
@@ -61,6 +60,15 @@ def test_a_file_sent_again_is_another_file_with_the_same_rows(arrives):
     first = f"{NEWEST - timedelta(days=event['day'])}/claims.csv"
     assert (copy["same_content_as"], copy["loads"]) == (first, 1)
     assert check_to_explain(found) == "claim_not_duplicate"
+
+
+def test_text_in_rows_is_put_in_every_nth_row():
+    found = build(
+        incident({"type": "text_in_rows", "column": "cause_of_loss", "text": "Hello", "every": 3})
+    )
+    rows = found.files[("claims", NEWEST, "claims.csv")]
+    marked = [n for n, row in enumerate(rows) if row["cause_of_loss"] == "Hello"]
+    assert marked == list(range(0, len(rows), 3))
 
 
 def test_a_corrected_file_does_not_have_the_same_rows():
@@ -243,5 +251,5 @@ def test_the_heldout_set_is_valid_and_new():
     count = sum(len(problems(c)) for c in cases) + len(problems_in_set(cases))
     assert count == 0, "see preview_incident.py --check"
     heldout = {parse(c["id"], c["incident"]).run_id for c in cases}
-    shared = len(heldout & {s.run_id for s in SCENARIOS})
+    shared = len(heldout & {parse(c["id"], c["incident"]).run_id for c in load_cases("triage")})
     assert (len(heldout), shared) == (12, 0)

@@ -7,3 +7,6 @@ variables:
   ops_schema:
     description: catalog.schema of the evidence tables and the proposals table
     default: workspace.dev_insureops_ops
+  scratch_schema:
+    description: catalog.schema for disposable copies, on which a proposed query is tried
+    default: workspace.dev_insureops_scratch

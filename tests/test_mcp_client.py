@@ -87,7 +87,7 @@ def test_call_uses_the_full_tool_name(monkeypatch):
 
 
 @pytest.mark.parametrize("name", ["python_exec", "drop_everything", "", "GET_DQ_FAILURES"])
-def test_only_the_four_tools_can_be_called(monkeypatch, name):
+def test_only_the_dataops_tools_can_be_called(monkeypatch, name):
     monkeypatch.setattr(mcp_client, "_client", lambda: pytest.fail("must not connect"))
     with pytest.raises(ValueError, match="not a DataOps tool"):
         call_tool(name)

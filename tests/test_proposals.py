@@ -12,9 +12,11 @@ from types import SimpleNamespace
 
 import pytest
 import review_proposals as review
+from test_dataops_agent import lab  # noqa: F401
 
 from agent import proposals as store
-from agent.safe_text import plain_sql, sql_action, visible
+from agent.agents import dataops
+from agent.safe_text import is_query, plain_sql, sql_action, visible
 from agent.settings import profile_client
 
 ROOT = Path(__file__).parents[1]
@@ -24,10 +26,28 @@ REPORT = {
     "evidence": [{"id": "E1", "says": "66 new failures, all from one batch"}],
     "upstream_table": "workspace.dev_insureops_bronze.policies",
     "affected_gold_tables": ["workspace.dev_insureops_gold.claims_summary"],
+    "fix": "Source: ask for the policies file.",
     "proposed_sql": "SELECT 1",
+    "sql_test": "Tried on a copy: 300 rows before and 150 after.",
     "confidence_reason": "The policies batch is missing (E1).",
+    "warnings": ["claims.csv has 100 rows, and 150 are usual."],
+    "bad_rows": ["`CLM-1` in `claims.csv`: policy_id is `POL-1`"],
     "needs_human": True,
 }
+WRITES = [
+    "DELETE FROM silver.claims WHERE a = 1",
+    "UPDATE bronze.claims SET a = 1",
+    "MERGE INTO t USING s ON t.a = s.a WHEN MATCHED THEN DELETE",
+    "INSERT INTO silver.claims SELECT * FROM bronze.claims",
+    "CREATE OR REPLACE TABLE silver.claims AS SELECT 1",
+    "DROP TABLE silver.claims",
+    "TRUNCATE TABLE silver.claims",
+    "ALTER TABLE silver.claims DROP COLUMN a",
+    "OPTIMIZE silver.claims",
+    "SELECT 1; DROP TABLE silver.claims",
+    "WITH s AS (SELECT 1) INSERT INTO t SELECT * FROM s",
+    "not SQL at all",
+]
 RAW = [{"id": "E1", "tool": "get_dq_failures", "result": [["policy_exists", 66]]}]
 
 
@@ -151,6 +171,16 @@ def pending(table):
     return store.save_pending(REPORT, RAW, "run-1")
 
 
+def put(table, **changes):
+    """Write a proposal straight into the table, as someone who goes around the store could."""
+    row = dict.fromkeys(store.COLUMNS) | {"proposal_id": f"tp-{len(table.rows):012d}"}
+    row |= {"run_id": "run-1", "status": "pending", "created_at": "2026-12-29 10:00:00"}
+    row |= {"report": json.dumps(REPORT | changes), "evidence": json.dumps(RAW)}
+    row["content_hash"] = store.hash_content(row["report"], row["evidence"])
+    table.rows[row["proposal_id"]] = row
+    return row["proposal_id"]
+
+
 def status(table, proposal_id):
     return table.rows[proposal_id]["status"]
 
@@ -169,9 +199,24 @@ def test_saving_is_always_pending_and_idempotent(table):
     assert store.save_pending(report, [], "run-1") != first
 
 
+@pytest.mark.parametrize("sql", WRITES)
+def test_only_a_query_can_be_saved(table, sql):
+    """No proposal may write to a table that the pipeline manages, or to any other."""
+    assert not is_query(sql)
+    with pytest.raises(ValueError, match="single query"):
+        store.save_pending(REPORT | {"proposed_sql": sql}, RAW, "run-1")
+    assert table.rows == {}
+
+
+@pytest.mark.parametrize("sql", ["", "SELECT * FROM t QUALIFY row_number() OVER (ORDER BY a) = 1"])
+def test_a_query_or_no_sql_can_be_saved(table, sql):
+    assert is_query(sql) == bool(sql)
+    assert store.save_pending(REPORT | {"proposed_sql": sql}, RAW, "run-1") in table.rows
+
+
 def test_values_are_sent_as_parameters_only(table):
     hostile = "x'); DROP TABLE t; --"
-    proposal_id = store.save_pending(REPORT | {"proposed_sql": hostile}, [hostile], hostile)
+    proposal_id = store.save_pending(REPORT | {"confidence_reason": hostile}, [hostile], hostile)
     store.reject(proposal_id, store.get(proposal_id).content_hash, hostile)
     assert any(hostile in (v or "") for _, p in table.seen for v in p.values())
     assert all("DROP" not in statement for statement, _ in table.seen)
@@ -211,10 +256,29 @@ def test_approval_opens_one_issue_after_the_id_is_typed(table, github, person, p
     row = table.rows[pending]
     assert seen == ["approving"]
     assert (row["status"], row["issue_url"]) == ("approved", github.issues[0]["url"])
-    assert "has not been run" in github.issues[0]["body"]
     assert github.issues[0]["title"] == (
         "Data quality: policy_exists failed, reference file arrived late"
     )
+
+
+def test_an_issue_says_what_to_do_and_shows_the_trial_the_warnings_and_the_rows(table, pending):
+    _, body = review.build_issue(store.get(pending))
+    assert "only been tried on a disposable copy" in body
+    assert "a person has to act" in body
+    for text in ("What to do", "Warnings", "Failing rows", "Trial on a copy"):
+        assert f"### {text}" in body
+    for name in ("fix", "sql_test"):
+        assert REPORT[name] in body
+    assert REPORT["warnings"][0] in body and REPORT["bad_rows"][0] in body
+
+
+def test_an_issue_without_sql_says_so(table):
+    fix = "Source: ask for the file. Manual fix needed: SQL cannot replace it."
+    changes = {"fix": fix, "proposed_sql": "", "sql_test": "", "warnings": [], "bad_rows": []}
+    proposal_id = store.save_pending(REPORT | changes, RAW, "run-1")
+    _, body = review.build_issue(store.get(proposal_id))
+    assert "No SQL is proposed" in body and fix in body
+    assert "Trial on a copy" not in body and "disposable copy" not in body
 
 
 @pytest.mark.parametrize("typed", ["", "y", "yes", "approve", "tp-000000000000"])
@@ -365,13 +429,17 @@ def test_too_many_issues_to_check_opens_nothing(table, github, person, pending, 
         {"root_cause": None},
         {"proposed_sql": "SELECT '" + "x" * 200 + "'"},
         {"proposed_sql": "SELECT 1\n" * 61},
-        {"proposed_sql": "DELETE FROM t WHERE a = 1" + " " * 400 + "OR true"},
-        {"proposed_sql": "DELETE FROM silver.cl\u0430ims"},
+        {"proposed_sql": "SELECT * FROM t WHERE a = 1" + " " * 400 + "OR true"},
+        {"proposed_sql": "SELECT * FROM silver.cl\u0430ims"},
         {"proposed_sql": "SELECT 1\x1b[2J"},
+        {"sql_test": ""},
+        *[{"proposed_sql": sql} for sql in WRITES],
     ],
 )
-def test_unknown_names_and_sql_that_can_hide_cannot_be_approved(table, github, person, change):
-    proposal_id = store.save_pending(REPORT | change, RAW, "run-1")
+def test_unknown_names_writes_and_sql_that_can_hide_cannot_be_approved(
+    table, github, person, change
+):
+    proposal_id = put(table, **change)
     assert review.approve(proposal_id) == 1
     assert person.prompts == [] and github.calls == []
 
@@ -417,15 +485,21 @@ def hostile_report():
         "evidence": [HOSTILE, {HOSTILE: HOSTILE}],
         "upstream_table": HOSTILE,
         "affected_gold_tables": [HOSTILE],
+        "fix": HOSTILE,
         "proposed_sql": HOSTILE,
+        "sql_test": HOSTILE,
         "confidence_reason": HOSTILE,
+        "warnings": [HOSTILE],
+        "bad_rows": [HOSTILE],
         "needs_human": HOSTILE,
         HOSTILE: HOSTILE,
     }
 
 
 def test_hostile_sql_is_refused_before_an_issue_opens(table, github, person, capsys):
-    proposal_id = store.save_pending(hostile_report(), [HOSTILE], HOSTILE)
+    with pytest.raises(ValueError, match="single query"):
+        store.save_pending(hostile_report(), [HOSTILE], HOSTILE)
+    proposal_id = put(table, **hostile_report())
     person.replies.append(proposal_id)
     assert review.approve(proposal_id) == 1
     assert not github.issues
@@ -449,7 +523,7 @@ def test_hostile_text_stays_inside_code_blocks(table, github, person):
 
 
 def test_hostile_text_cannot_control_the_terminal_or_fake_a_label(table, person, capsys):
-    proposal_id = store.save_pending(hostile_report(), [HOSTILE], HOSTILE)
+    proposal_id = put(table, **hostile_report())
     review.show(store.get(proposal_id))
     review.list_proposals()
     shown = capsys.readouterr().out
@@ -467,7 +541,11 @@ def test_the_body_stays_within_the_size_limit(table):
         "confidence_reason": long[:90_000],
         "upstream_table": long[:9_000],
         "affected_gold_tables": [long[:9_000]],
-        "proposed_sql": "\n".join(["`" * 160] * 60),
+        "fix": long[:9_000],
+        "sql_test": long[:9_000],
+        "warnings": [long[:9_000]] * 4,
+        "bad_rows": [long[:9_000]] * 4,
+        "proposed_sql": "SELECT\n" + ",\n".join(["  '" + "`" * 150 + "'"] * 58),
     }
     proposal_id = store.save_pending(report, [], "r" * 900)
     _, body = review.build_issue(store.get(proposal_id))
@@ -490,11 +568,13 @@ def callers_of(name: str) -> set[str]:
     return found
 
 
-def test_only_approve_can_reach_an_issue():
+def test_only_a_typed_confirmation_can_reach_an_issue():
     assert "subprocess" not in inspect.getsource(store)
     assert callers_of("subprocess") == {"gh"}
-    assert callers_of("gh") == {"find_issue", "open_issue"}
+    assert callers_of("gh") == {"find_first_line", "create_issue"}
+    assert callers_of("create_issue") == {"open_issue", "open_test_issue"}
     assert callers_of("open_issue") == {"approve"}
+    assert callers_of("open_test_issue") == {"main"}
     assert callers_of("begin_approval") == {"approve"}
 
 
@@ -516,10 +596,90 @@ def test_other_functions_open_nothing(table, github, person, pending):
 
 
 def test_the_proposed_sql_is_never_sent_to_databricks(table, github, person):
-    proposal_id = store.save_pending(REPORT | {"proposed_sql": "DELETE FROM t"}, RAW, "run-1")
+    sql = "SELECT 'a query of its own'"
+    proposal_id = store.save_pending(REPORT | {"proposed_sql": sql}, RAW, "run-1")
     person.replies.append(proposal_id)
-    review.approve(proposal_id)
-    assert all("DELETE" not in statement for statement, _ in table.seen)
+    assert review.approve(proposal_id) == 0
+    assert all("a query of its own" not in statement for statement, _ in table.seen)
+
+
+# --- The test issue ---
+
+
+def test_the_test_issue_says_in_every_place_that_it_is_a_test():
+    title, body = review.build_test_issue()
+    assert title.startswith("[TEST] ") and "no action needed" in title
+    first, second = body.split("\n\n")[:2]
+    assert first == review.TEST_MARKER and "test" in second and "made up" in second
+    assert "can be closed" in second
+    # It has the layout of a real issue, so that a person can check how GitHub shows it.
+    for heading in ("What to do", "Failing rows", "Proposed SQL"):
+        assert f"### {heading}" in body
+
+
+def test_the_test_issue_opens_once_and_only_after_it_is_typed(github, person, table):
+    person.replies += ["", "yes", review.TEST_PHRASE, review.TEST_PHRASE]
+    assert [review.main(["test-issue"]) for _ in range(2)] == [1, 1] and github.calls == []
+    assert review.main(["test-issue"]) == 0
+    assert review.main(["test-issue"]) == 0
+    assert len(github.created) == 1 and github.issues[0]["title"].startswith("[TEST] ")
+    # It is not a proposal, so nothing is read from or written to the table.
+    assert table.seen == []
+
+
+@pytest.mark.parametrize("tty", [(False, True), (True, False), (False, False)])
+def test_the_test_issue_needs_a_terminal(monkeypatch, github, tty):
+    for stream, value in zip(("stdin", "stdout"), tty, strict=True):
+        monkeypatch.setattr(getattr(sys, stream), "isatty", lambda value=value: value)
+    monkeypatch.setattr("builtins.input", lambda prompt: review.TEST_PHRASE)
+    assert review.open_test_issue() == 2 and github.calls == []
+
+
+def test_a_real_proposal_is_never_mistaken_for_the_test_issue(table, github, person, pending):
+    person.replies += [review.TEST_PHRASE, pending]
+    assert review.main(["test-issue"]) == 0 and review.approve(pending) == 0
+    assert len(github.created) == 2 and table.rows[pending]["issue_url"].endswith("/2")
+
+
+# --- From a failed check to an issue, with a stand-in for gh that really runs ---
+
+STAND_IN = """
+import json, pathlib, sys
+folder = pathlib.Path(__file__).parent
+sent = {"arguments": sys.argv[1:], "text": sys.stdin.buffer.read().decode("utf-8")}
+if sys.argv[1:3] == ["issue", "create"]:
+    (folder / "issue.json").write_text(json.dumps(sent), encoding="utf-8")
+    print("https://github.com/owner/repo/issues/7")
+else:
+    print("[]")
+"""
+
+
+def test_from_a_failed_check_to_an_issue(lab, table, person, tmp_path, monkeypatch):  # noqa: F811
+    """The agent explains the failure and saves a proposal, a person approves it, and gh gets it."""
+    (tmp_path / "stand_in.py").write_text(STAND_IN, encoding="utf-8")
+    program = tmp_path / ("gh.cmd" if os.name == "nt" else "gh")
+    call = f'"{sys.executable}" "{tmp_path / "stand_in.py"}"'
+    program.write_text(f"@{call} %*\n" if os.name == "nt" else f'#!/bin/sh\nexec {call} "$@"\n')
+    program.chmod(0o755)
+    monkeypatch.setattr(review, "find_gh", lambda: str(program))
+
+    reply = dataops.run({"request": "Why did claim_not_duplicate fail last night?"})
+    proposal_id = reply["proposal_id"]
+    assert f"I saved this as proposal {proposal_id}, which waits" in reply["answer"]
+    assert status(table, proposal_id) == "pending" and not (tmp_path / "issue.json").exists()
+
+    person.replies.append(proposal_id)
+    assert review.approve(proposal_id) == 0
+    assert status(table, proposal_id) == "approved"
+    assert table.rows[proposal_id]["issue_url"] == "https://github.com/owner/repo/issues/7"
+    sent = json.loads((tmp_path / "issue.json").read_text(encoding="utf-8"))
+    sent["text"] = sent["text"].replace("\r\n", "\n")  # Windows writes line breaks like this.
+    title = "Data quality: claim_not_duplicate failed, load repeated without cleanup"
+    assert sent["arguments"] == ["issue", "create", "--title", title, "--body-file", "-"]
+    assert sent["text"].splitlines()[0] == review.marker(store.get(proposal_id))
+    for part in (reply["proposed_sql"], reply["sql_test"], reply["bad_rows"][0]):
+        assert part in sent["text"]
 
 
 # --- Attacks from the security review ---------------------------------------------------------
@@ -529,7 +689,7 @@ def test_text_that_wraps_cannot_imitate_our_labels(table, person, capsys, monkey
     """Padding used to wrap onto new screen rows, without a bar, and pose as our own SQL field."""
     monkeypatch.setattr(review.shutil, "get_terminal_size", lambda: os.terminal_size((120, 40)))
     padding = "DROP TABLE silver.claims -- " + "x" * 92
-    fake = (padding + "Proposed SQL (not run, and this script never runs it)").ljust(240)
+    fake = (padding + "Proposed SQL (this script never runs it)").ljust(240)
     report = REPORT | {
         "confidence_reason": fake + "  | OPTIMIZE bronze.policies",
         "proposed_sql": "",
@@ -538,7 +698,7 @@ def test_text_that_wraps_cannot_imitate_our_labels(table, person, capsys, monkey
     rows = capsys.readouterr().out.splitlines()
     assert all(len(row) <= 120 for row in rows)
     assert [r for r in rows if r.startswith("Proposed SQL")] == [
-        "Proposed SQL (not run, and this script never runs it)"
+        "Proposed SQL (this script never runs it)"
     ]
 
 

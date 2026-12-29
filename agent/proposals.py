@@ -4,9 +4,10 @@
     pending -> rejected
     approving -> approval_failed -> approving (retry) or rejected
 
-Nothing here opens an issue or runs a proposed fix. Every value goes to Databricks as a named
-parameter, because reports and evidence contain text from a model and from data rows. The table
-is written with the person's own CLI profile: the agent's identity must have no access to it.
+Nothing here opens an issue or runs a proposed query, and only a query can be saved: a statement
+that could change a table is refused. Every value goes to Databricks as a named parameter, because
+reports and evidence contain text from a model and from data rows. The table is written with the
+person's own CLI profile: the agent's identity must have no access to it.
 """
 
 from __future__ import annotations
@@ -93,8 +94,8 @@ def _client():
     return w, next(x.id for x in w.warehouses.list() if x.name == name)
 
 
-def _run(statement: str, timeout_seconds: int = 120, **values: str) -> list[list]:
-    """Run one of this module's fixed statements. Values are only ever sent as parameters."""
+def run_statement(statement: str, timeout_seconds: int = 120, **values: str) -> list[list]:
+    """Run a statement that our own code wrote. Values are only ever sent as parameters."""
     from databricks.sdk.service.sql import StatementParameterListItem
 
     w, warehouse = _client()
@@ -140,8 +141,14 @@ def save_pending(report: BaseModel | dict, evidence: object, run_id: str) -> str
         raise ValueError("run_id must not be empty")
     if not is_real_run(run_id):
         raise ValueError("Only a recorded, real pipeline run can have a proposal")
+    # Imported here, because the job that only creates the table does not install the SQL parser.
+    from agent.safe_text import is_query
+
     report_json, evidence_json = _to_json(report), _to_json(evidence)
-    rule = json.loads(report_json).get("failed_rule")
+    content = json.loads(report_json)
+    if (sql := content.get("proposed_sql")) and not is_query(str(sql)):
+        raise ValueError("Only a single query can be proposed, and nothing that changes a table")
+    rule = content.get("failed_rule")
     for earlier in _select(f"run_id = :run_id AND {OPEN}", run_id=run_id):
         if json.loads(earlier.report).get("failed_rule") == rule:
             return earlier.proposal_id
@@ -150,7 +157,7 @@ def save_pending(report: BaseModel | dict, evidence: object, run_id: str) -> str
     content_hash = hash_content(report_json, evidence_json)
     digest = hashlib.sha256(f"{run_id}\n{content_hash}".encode()).hexdigest()
     proposal_id = f"tp-{digest[:12]}"
-    _run(
+    run_statement(
         f"MERGE INTO {TABLE} t USING (SELECT :proposal_id AS proposal_id) s "
         "ON t.proposal_id = s.proposal_id WHEN NOT MATCHED THEN INSERT "
         "(proposal_id, created_at, run_id, report, evidence, content_hash, status) VALUES "
@@ -167,13 +174,15 @@ def save_pending(report: BaseModel | dict, evidence: object, run_id: str) -> str
 
 def _select(where: str, **values: str) -> list[Proposal]:
     columns = ", ".join(f"CAST({c} AS STRING)" for c in COLUMNS)
-    rows = _run(f"SELECT {columns} FROM {TABLE} WHERE {where} ORDER BY created_at", **values)
+    rows = run_statement(
+        f"SELECT {columns} FROM {TABLE} WHERE {where} ORDER BY created_at", **values
+    )
     return [Proposal(**dict(zip(COLUMNS, row, strict=True))) for row in rows]
 
 
 def is_real_run(run_id: str) -> bool:
     """Whether this is a recorded run of the real pipeline, and not a test scenario."""
-    rows = _run(
+    rows = run_statement(
         f"SELECT count(*) FROM {RUNS} WHERE run_id = :run_id AND NOT simulated", run_id=run_id
     )
     return _changed(rows)
@@ -207,7 +216,7 @@ _SAME_CONTENT = (
 def begin_approval(proposal_id: str, content_hash: str) -> bool:
     """Claim a proposal for approval. False if it was decided, claimed or changed meanwhile."""
     return _changed(
-        _run(
+        run_statement(
             f"UPDATE {TABLE} SET status = 'approving', decided_at = current_timestamp(), "
             f"decision_reason = NULL WHERE {_SAME_CONTENT} AND "
             f"run_id IN (SELECT run_id FROM {RUNS} WHERE NOT simulated) AND "
@@ -222,7 +231,7 @@ def begin_approval(proposal_id: str, content_hash: str) -> bool:
 def finish_approval(proposal_id: str, content_hash: str, issue_url: str) -> bool:
     """Record the issue that was opened for a claimed proposal."""
     return _changed(
-        _run(
+        run_statement(
             f"UPDATE {TABLE} SET status = 'approved', decided_at = current_timestamp(), "
             f"issue_url = :issue_url WHERE {_SAME_CONTENT} AND status = 'approving'",
             proposal_id=proposal_id,
@@ -235,7 +244,7 @@ def finish_approval(proposal_id: str, content_hash: str, issue_url: str) -> bool
 def fail_approval(proposal_id: str, content_hash: str, reason: str) -> bool:
     """Record that the issue may not have been opened, so that the approval can be retried."""
     return _changed(
-        _run(
+        run_statement(
             f"UPDATE {TABLE} SET status = 'approval_failed', decided_at = current_timestamp(), "
             f"decision_reason = :reason WHERE {_SAME_CONTENT} AND status = 'approving'",
             proposal_id=proposal_id,
@@ -250,7 +259,7 @@ def reject(proposal_id: str, content_hash: str, reason: str) -> bool:
     if not reason.strip():
         raise ValueError("a rejection needs a reason")
     return _changed(
-        _run(
+        run_statement(
             f"UPDATE {TABLE} SET status = 'rejected', decided_at = current_timestamp(), "
             f"decision_reason = :reason WHERE {_SAME_CONTENT} "
             "AND status IN ('pending', 'approval_failed')",

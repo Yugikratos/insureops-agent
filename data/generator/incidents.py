@@ -221,6 +221,12 @@ FAULTS: dict[str, Callable[[Row, date], bool]] = {
 }
 
 
+def text_in_rows(d: Delivery, column: str, text: str, every: int = 1, day: int = 0) -> None:
+    """Every n-th row of that day's claims file holds this text in one column."""
+    for row in d.files[d.key("claims", day)][::every]:
+        row[column] = text
+
+
 def code_bug(d: Delivery, bug: str) -> None:
     """Our own code handles a value wrongly in this run, in every batch. The raw rows stay right.
     Set `released: true` as well if the bug came with a release."""
@@ -248,6 +254,7 @@ EVENTS: dict[str, Callable] = {
         file_cut_short,
         column_reformatted,
         bad_rows,
+        text_in_rows,
         code_bug,
         raw_rows_unavailable,
         lineage_unavailable,
@@ -259,8 +266,11 @@ EVENTS: dict[str, Callable] = {
 
 
 def parse(key: str, incident: dict) -> Incident:
-    """Read an incident from a YAML case. Mistakes give an error that says what is wrong."""
-    unknown = set(incident) - {"seed", "days", "released", "events"}
+    """Read an incident from a YAML case. Mistakes give an error that says what is wrong.
+
+    The run ID comes from ``key``, or from the case's own ID.
+    """
+    unknown = set(incident) - {"key", "seed", "days", "released", "events"}
     if unknown or "seed" not in incident:
         raise ValueError(
             f"{key}: needs a seed, and has unknown fields: {sorted(unknown) or 'none'}"
@@ -278,7 +288,7 @@ def parse(key: str, incident: dict) -> Incident:
             raise ValueError(f"{key}: {item['type']}: {error}") from None
     events = tuple(incident.get("events") or ())
     fields = {k: incident[k] for k in ("days", "released") if k in incident}
-    return Incident(key, incident["seed"], events, **fields)
+    return Incident(incident.get("key", key), incident["seed"], events, **fields)
 
 
 def build(incident: Incident) -> Delivery:

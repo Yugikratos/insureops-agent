@@ -1,105 +1,76 @@
+"""The development cases, the tools' SQL files and the jobs that produce the evidence."""
+
 from collections import Counter
 
 import pytest
+import sqlglot
 import yaml
 from deploy_tools import function_statements
 
 import dq_rules
-from generator.scenarios import (
-    DAYS,
-    LAST,
-    NOT_ENOUGH,
-    SCENARIOS,
-    answers,
-    build,
-    write,
-)
+from agent.causes import Cause
+from agent.mcp_client import KNOWN_COLUMNS, TOOL_NAMES
+from generator.incidents import build, parse, write
+from preview_incident import problems
 from run_evals import GOLDEN, load_cases
 from tools.run_readonly_sql import DIALECT
+from triage_scorers import NOT_ENOUGH
 
-BY_KEY = {s.key: s for s in SCENARIOS}
-CAUSES = {
-    "late_reference_file",
-    "file_sent_twice",
-    "load_repeated_without_cleanup",
-    "source_format_changed",
-    "incomplete_file",
-    "own_code_change",
-}
 ROOT = GOLDEN.parents[1]
+CASES = load_cases("triage")
+FUNCTIONS = function_statements(ROOT / "tools", "cat.tools", "cat.dev_ops")
 
 
-def claims(key, name="claims.csv", day=LAST):
-    return build(BY_KEY[key])[("claims", day, name)]
-
-
-def test_every_cause_has_two_cases_and_two_cases_must_be_refused():
-    golden = Counter(s.root_cause for s in SCENARIOS if not s.development)
-    assert golden == {**dict.fromkeys(CAUSES, 2), NOT_ENOUGH: 2}
+def test_every_cause_has_two_development_cases_and_two_must_be_refused():
+    causes = Counter(c["expected"]["root_cause"] for c in CASES)
+    assert causes == {**dict.fromkeys(map(str, Cause), 2), NOT_ENOUGH: 2}
     rules = {*dq_rules.CLAIMS_DROP, *dq_rules.CLAIMS_WARN, dq_rules.BATCH_ROW_COUNT_RULE}
-    assert {s.failed_rule for s in SCENARIOS} <= rules
+    assert {c["expected"]["failed_rule"] for c in CASES} <= rules
 
 
-def test_golden_file_matches_the_scenarios_and_leaves_out_development_ones():
-    assert load_cases("triage") == answers()
-    development = {s.run_id for s in SCENARIOS if s.development}
-    assert not development & {c["run_id"] for c in answers()}
-    assert len({s.run_id for s in SCENARIOS}) == len(SCENARIOS)
+@pytest.mark.parametrize("case", CASES, ids=lambda c: c["id"])
+def test_the_development_cases_are_valid(case):
+    assert problems(case) == []
+
+
+def test_the_first_scored_run_can_still_be_compared():
+    """The same cases kept the same run IDs, and their old results are still there."""
+    assert (
+        parse(CASES[0]["id"], CASES[0]["incident"]).run_id == parse("late-1", {"seed": 11}).run_id
+    )
+    baseline = yaml.safe_load((GOLDEN.parent / "results" / "triage-ALL.json").read_text("utf-8"))
+    assert baseline["summary"]["root_cause_accuracy"] == {"mean": 8 / 12, "n": 12}
+    assert {f["id"] for f in baseline["failures"]} <= {c["id"] for c in CASES}
 
 
 def test_nothing_the_agent_sees_names_the_cause(tmp_path):
-    for scenario in SCENARIOS:
-        write(scenario, tmp_path)
+    for case in CASES:
+        write(parse(case["id"], case["incident"]), tmp_path)
     visible = " ".join(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*")).lower()
     for word in ("late", "twice", "restart", "format", "short", "release", "mixed", "few"):
         assert word not in visible
 
 
-def test_scenarios_are_reproducible():
-    assert build(BY_KEY["twice-1"]) == build(BY_KEY["twice-1"])
-
-
-def test_late_file_is_missing_only_on_the_last_day():
-    batches = build(BY_KEY["late-1"])
-    assert ("policies", LAST, "policies.csv") not in batches
-    assert len(batches) == DAYS * 3 - 1
-
-
-def test_file_sent_twice_is_an_exact_copy():
-    assert claims("twice-1") == claims("twice-1", "claims_2.csv")
-
-
-def test_format_change_only_touches_one_column_from_one_day():
-    assert all(r["loss_date"][2] == "/" for r in claims("format-1"))
-    earlier = claims("format-1", day=LAST.replace(day=LAST.day - 1))
-    assert all(hasattr(r["loss_date"], "year") for r in earlier)
-    assert all("," in r["claim_amount"] for r in claims("format-2"))
-
-
-def test_short_file_is_far_below_usual():
-    assert len(claims("short-1")) < dq_rules.MIN_SHARE_OF_USUAL_ROWS * 150
-
-
-@pytest.mark.parametrize("key", ["few-1", "dev-few"])
-def test_too_few_rows_stays_below_a_pattern(key):
-    assert 0 < sum(r["policy_id"] is None for r in claims(key)) < 5
+def test_incidents_are_reproducible():
+    incident = parse(CASES[0]["id"], CASES[0]["incident"])
+    assert build(incident).files == build(incident).files
 
 
 def test_function_files_are_filled_in_and_create_only_functions():
-    import sqlglot
-
-    statements = function_statements(ROOT / "tools", "cat.tools", "cat.dev_ops")
-    assert set(statements) == {
-        "get_dq_failures",
-        "profile_batches",
-        "sample_bad_rows",
-        "trace_lineage",
-    }
-    for name, sql in statements.items():
+    assert set(FUNCTIONS) == TOOL_NAMES
+    for name, sql in FUNCTIONS.items():
         assert "{{" not in sql and sql.startswith(f"CREATE OR REPLACE FUNCTION cat.tools.{name}(")
         body = sql.split("\nRETURN\n", 1)[1]
         (query,) = sqlglot.parse(body, read=DIALECT)
         assert query.key in {"select", "union"}, name
+
+
+def test_the_client_knows_every_column_that_a_tool_returns():
+    """A column that it does not know would be an error, or would stay text instead of a number."""
+    for name, sql in FUNCTIONS.items():
+        returned = sql.split("RETURNS TABLE (", 1)[1].split(")\n", 1)[0]
+        columns = {c.split()[0]: c.split()[1] for c in returned.replace("\n", " ").split(",")}
+        assert set(columns) <= KNOWN_COLUMNS, name
 
 
 def test_job_files_are_valid_yaml():

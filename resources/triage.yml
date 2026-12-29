@@ -4,6 +4,10 @@ resources:
       catalog_name: ${var.catalog}
       name: ${var.schema_prefix}_tools
       comment: Read-only functions that the DataOps agent calls through managed MCP
+    scratch:
+      catalog_name: ${var.catalog}
+      name: ${var.schema_prefix}_scratch
+      comment: Disposable copies on which a proposed query is tried. Everything here can be deleted
 
   jobs:
     triage_tools:
@@ -37,6 +41,10 @@ resources:
       name: insureops-triage-scenarios
       description: Produces test incidents with known causes and records their evidence
       max_concurrent_runs: 1
+      parameters:
+        # heldout works only once the owner has approved every case in it.
+        - name: set
+          default: development
       tasks:
         - task_key: scenarios
           environment_key: lab
@@ -49,12 +57,15 @@ resources:
               - ${var.ops_schema}
               - --volume
               - /Volumes/${var.catalog}/${resources.schemas.ops.name}/${resources.volumes.scenarios.name}
+              - --set
+              - "{{job.parameters.set}}"
       environments:
         - environment_key: lab
           spec:
             environment_version: "4"
             dependencies:
               - faker==40.83.0
+              - pyyaml==6.0.2
 
   volumes:
     scenarios:

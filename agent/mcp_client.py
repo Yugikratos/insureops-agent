@@ -15,7 +15,15 @@ from agent.settings import dataops_settings, profile_client
 
 TOOLS_SCHEMA = dataops_settings().tools_schema
 # The only functions this client will call, whatever else the schema or a model may name.
-TOOL_NAMES = frozenset({"get_dq_failures", "profile_batches", "sample_bad_rows", "trace_lineage"})
+TOOL_NAMES = frozenset(
+    {
+        "get_dq_failures",
+        "profile_batches",
+        "compare_with_raw",
+        "sample_bad_rows",
+        "trace_lineage",
+    }
+)
 ATTEMPTS = 2
 # The managed server gives up after 90 seconds. Waiting a little longer means that no call is
 # abandoned while the server still works on it: abandoned calls were seen running again and again,
@@ -31,13 +39,20 @@ INTEGER_COLUMNS = {
     "rows_in_file",
     "rows_loaded",
     "times_loaded",
-    "distinct_ids",
-    "copies_loaded_from_file",
-    "files_containing_claim",
+    "rows_in_both",
+    "good_batches",
+    "wrong_in_raw",
+    "right_in_raw",
+    "not_in_raw",
+    "copies_in_same_file",
+    "copies_from_another_file",
+    "copies_from_another_load",
+    "policy_not_sent",
+    "changed_rows",
     "depth",
 }
 DECIMAL_COLUMNS = {"usual_rows"}
-BOOLEAN_COLUMNS = {"code_released_since_last_run", "is_new_batch", "is_new"}
+BOOLEAN_COLUMNS = {"code_released_since_last_run", "is_new_batch", "is_new", "raw_is_wrong"}
 TEXT_COLUMNS = {
     "run_id",
     "rule",
@@ -52,6 +67,15 @@ TEXT_COLUMNS = {
     "claim_id",
     "raw_row",
     "silver_row",
+    "copy_of",
+    "same_rows_in",
+    "load_run_ids",
+    "size_status",
+    "column_checked",
+    "raw_format",
+    "usual_format",
+    "format_changed_on",
+    "readable_as",
     "status",
     "direction",
     "table_name",

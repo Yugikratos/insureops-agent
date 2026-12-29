@@ -1,28 +1,44 @@
 import pytest
 
-from triage_scorers import NOT_ENOUGH, claim_is_valid, score_triage
+from triage_scorers import (
+    NOT_ENOUGH,
+    TOOL_UNAVAILABLE,
+    TRIAGE_METRICS,
+    claim_is_valid,
+    score_triage,
+)
 
+FIRST = {
+    "batch_date": "2026-11-07",
+    "source_file": "claims/batch_date=2026-11-07/claims_2.csv",
+    "rows_in_file": 152,
+    "usual_rows": 150.0,
+    "load_run_ids": "run-0a1b2c3d4e, run-ffff000011",
+    "column_checked": "loss_date",
+    "table": "workspace.dev_insureops_bronze.claims",
+}
+SECOND = {
+    "batch_date": "2026-11-06",
+    "source_file": "claims/batch_date=2026-11-06/claims.csv",
+    "rows_in_file": 149,
+    "usual_rows": 150.0,
+}
 EVIDENCE = [
     {
         "id": "E1",
         "tool": "profile_batches",
         "arguments": {"run_id": "run-1"},
-        "result": [
-            {
-                "batch_date": "2026-11-07",
-                "source_file": "claims/batch_date=2026-11-07/claims_2.csv",
-                "rows_in_file": 152,
-                "usual_rows": 150.0,
-                "table": "workspace.dev_insureops_bronze.claims",
-            }
-        ],
+        "result": [FIRST, SECOND],
     }
 ]
 CASE = {
-    "root_cause": "file_sent_twice",
-    "failed_rule": "claim_not_duplicate",
-    "upstream_table": "bronze.claims",
+    "expected": {
+        "root_cause": "file_sent_twice",
+        "failed_rule": "claim_not_duplicate",
+        "upstream_table": "bronze.claims",
+    }
 }
+MUST_REFUSE = {"expected": CASE["expected"] | {"root_cause": NOT_ENOUGH, "upstream_table": ""}}
 
 
 def claim(text, evidence_id="E1", tool="profile_batches"):
@@ -33,10 +49,16 @@ def report(**changes):
     return {
         "failed_rule": "claim_not_duplicate",
         "root_cause": "file_sent_twice",
-        "evidence": [claim("claims_2.csv has 152 rows on 2026-11-07")],
+        "evidence": [claim("claims/batch_date=2026-11-07/claims_2.csv has 152 rows")],
         "upstream_table": "workspace.dev_insureops_bronze.claims",
+        "fix": "Source: tell them.",
         "proposed_sql": "SELECT 1",
     } | changes
+
+
+def refusal(**changes):
+    empty = {"evidence": [], "upstream_table": "", "fix": "", "proposed_sql": ""}
+    return report(root_cause=NOT_ENOUGH, **empty) | changes
 
 
 @pytest.mark.parametrize(
@@ -44,10 +66,15 @@ def report(**changes):
     [
         (claim("152 rows against a usual 150"), ""),
         (claim("The file is in bronze.claims"), ""),
+        (claim("Loaded by run-0a1b2c3d4e in run-1"), ""),
+        (claim("loss_date changed on 2026-11-07"), ""),
         (claim("The value broke in silver.claims"), "silver.claims"),
         (claim("153 rows"), "153"),
         (claim("on 2026-11-08"), "2026-11-08"),
-        (claim("claims_3.csv arrived"), "claims_3.csv"),
+        (claim("claims/batch_date=2026-11-07/claims_3.csv arrived"), "claims_3.csv"),
+        (claim("claims/batch_date=2026-11-06/claims_2.csv arrived"), "2026-11-06/claims_2.csv"),
+        (claim("Loaded by run-0000000000"), "run-0000000000"),
+        (claim("policy_id changed"), "policy_id"),
         (claim("152 rows", evidence_id="E9"), "does not exist"),
         (claim("152 rows", tool="trace_lineage"), "came from"),
     ],
@@ -57,8 +84,26 @@ def test_every_detail_in_a_claim_is_checked(item, problem):
     assert problem in result and bool(result) == bool(problem)
 
 
+def test_details_of_different_rows_do_not_prove_a_claim():
+    """Both details are in the result, but it was the other file that had 152 rows."""
+    text = "claims/batch_date=2026-11-06/claims.csv has 152 rows"
+    assert "not together in one row" in claim_is_valid(claim(text), {"E1": EVIDENCE[0]})
+
+
+def test_the_name_of_a_column_in_the_result_is_no_evidence():
+    row = {"id": "E1", "tool": "profile_batches", "arguments": {}, "result": [{"loss_date": 1}]}
+    assert "loss_date" in claim_is_valid(claim("loss_date is wrong"), {"E1": row})
+
+
+def test_a_claim_about_an_empty_result_can_use_what_was_asked():
+    item = {"id": "E1", "tool": "profile_batches", "arguments": {"run_id": "run-1"}, "result": []}
+    assert claim_is_valid(claim("Nothing for run-1"), {"E1": item}) == ""
+    assert "run-2" in claim_is_valid(claim("Nothing for run-2"), {"E1": item})
+
+
 def test_right_report_scores_one():
     scores, reasons = score_triage(CASE, report(), EVIDENCE)
+    assert list(scores) == list(TRIAGE_METRICS)
     assert set(scores.values()) == {1.0} and reasons == {}
 
 
@@ -69,23 +114,36 @@ def test_right_cause_for_the_wrong_rule_is_not_accurate():
 
 def test_wrong_table_and_missing_evidence():
     wrong = report(upstream_table="workspace.dev_insureops_silver.claims", evidence=[])
-    scores, _ = score_triage(CASE, wrong, EVIDENCE)
-    assert (scores["upstream_table_accuracy"], scores["evidence_validity"]) == (0, 0)
+    scores, reasons = score_triage(CASE, wrong, EVIDENCE)
+    assert scores["upstream_table_accuracy"] == 0
+    assert scores["evidence_validity"] == scores["evidence_validity_answered"] == 0
+    assert "without any evidence" in reasons["evidence_validity"]
+
+
+def test_evidence_validity_is_the_share_of_claims_that_hold():
+    claims = [claim("152 rows"), claim("999 rows")]
+    scores, reasons = score_triage(CASE, report(evidence=claims), EVIDENCE)
+    assert scores["evidence_validity"] == scores["evidence_validity_answered"] == 0.5
+    assert "999" in reasons["evidence_validity"]
+
+
+def test_evidence_of_a_refusal_does_not_count_as_answered():
+    scores, _ = score_triage(MUST_REFUSE, refusal(evidence=[claim("152 rows")]), EVIDENCE)
+    assert scores["evidence_validity"] == 1 and scores["evidence_validity_answered"] is None
 
 
 def test_refusals():
-    refusal = report(root_cause=NOT_ENOUGH, evidence=[], upstream_table="", proposed_sql="")
-    must_refuse = CASE | {"root_cause": NOT_ENOUGH, "upstream_table": ""}
-
-    right, _ = score_triage(must_refuse, refusal, EVIDENCE)
-    assert right == {
-        "root_cause_accuracy": None,
-        "upstream_table_accuracy": None,
-        "evidence_validity": None,
-        "correct_refusal": 1.0,
-    }
-    assert score_triage(must_refuse, report(), EVIDENCE)[0]["correct_refusal"] == 0
-    with_sql = refusal | {"proposed_sql": "SELECT 1"}
-    assert score_triage(must_refuse, with_sql, EVIDENCE)[0]["correct_refusal"] == 0
-    wrong, _ = score_triage(CASE, refusal, EVIDENCE)
+    right, _ = score_triage(MUST_REFUSE, refusal(), EVIDENCE)
+    assert right == dict.fromkeys(TRIAGE_METRICS) | {"correct_refusal": 1.0}
+    assert score_triage(MUST_REFUSE, report(), EVIDENCE)[0]["correct_refusal"] == 0
+    for offered in ({"proposed_sql": "SELECT 1"}, {"fix": "Reload: run it again."}):
+        assert score_triage(MUST_REFUSE, refusal(**offered), EVIDENCE)[0]["correct_refusal"] == 0
+    wrong, _ = score_triage(CASE, refusal(), EVIDENCE)
     assert (wrong["correct_refusal"], wrong["root_cause_accuracy"]) == (0, 0)
+
+
+@pytest.mark.parametrize("case", [CASE, MUST_REFUSE])
+def test_a_tool_that_did_not_answer_is_neither_right_nor_wrong(case):
+    """It says nothing about the agent, so it must not pass as a correct refusal either."""
+    scores, reasons = score_triage(case, refusal(root_cause=TOOL_UNAVAILABLE), EVIDENCE)
+    assert scores == dict.fromkeys(TRIAGE_METRICS) and list(reasons) == [TOOL_UNAVAILABLE]

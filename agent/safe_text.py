@@ -82,6 +82,15 @@ def sql_problem(sql: str) -> str:
     return ""
 
 
+def is_query(sql: str) -> bool:
+    """Whether this is one SELECT. Everything else could change a table, so it is never proposed."""
+    try:
+        statements = [s for s in sqlglot.parse(sql, read=DIALECT) if s is not None]
+    except sqlglot.errors.SqlglotError:
+        return False
+    return len(statements) == 1 and isinstance(statements[0], exp.Select)
+
+
 def sql_action(sql: str) -> str:
     """What the statement does, such as DELETE, from the parser and not from the text."""
     try:

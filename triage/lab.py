@@ -1,93 +1,133 @@
-"""Job task: produce the triage scenarios on demand and record their evidence.
+"""Job task: produce the test incidents and record their evidence.
 
-The generator writes each scenario's files to the volume. They are loaded, typed and checked by
-the pipeline's own code (pipeline/claim_checks.py and dq_rules.py), and the evidence is recorded
-exactly as for a real run. The pipeline's own tables are not touched.
+The cases describe their incidents as data (data/generator/incidents.py). Their files are written to
+a volume and then loaded, typed and checked by the pipeline's own code (pipeline/claim_checks.py and
+dq_rules.py). The evidence is recorded exactly as for a real run. The pipeline's own tables are not
+touched.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
 from pathlib import Path
 
+CASES = {"development": "triage.yaml", "heldout": "triage_heldout.yaml"}
+# What the evidence can only know from the raw rows.
+FROM_RAW = (
+    "raw_row",
+    "wrong_in_raw",
+    "copy_of",
+    "policy_sent",
+    "column_checked",
+    "raw_format",
+    "usual_format",
+    "format_changed_on",
+    "readable_as",
+)
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("--root", "--ops", "--volume"):
-        parser.add_argument(name, required=True)
-    args = parser.parse_args()
-    sys.path[:0] = [f"{args.root}/{d}" for d in ("triage", "pipeline", "data")]
 
+def loading_run(*parts: object) -> str:
+    """An opaque ID for another run of ours, such as the one that loaded an earlier batch."""
+    return "run-" + hashlib.sha256(":".join(map(str, parts)).encode()).hexdigest()[:10]
+
+
+def loads_of(built: list) -> list[tuple]:
+    """One line for each time a file was loaded: (incident, phase, file, loading run, repeat).
+
+    "before" is what the previous run saw: every batch except the newest, each loaded once.
+    """
+    from generator.incidents import NEWEST
+
+    lines = []
+    for incident, delivery in built:
+        for key in delivery.files:
+            source, day, name = key
+            file = f"{source}/batch_date={day}/{name}"
+            run = incident.run_id if day == NEWEST else loading_run(incident.run_id, day)
+            lines.append((incident.run_id, "after", file, run, 0))
+            if day < NEWEST:
+                lines.append((incident.run_id, "before", file, run, 0))
+            for repeat in range(1, delivery.extra_loads.get(key, 0) + 1):
+                again = loading_run(incident.run_id, file, repeat)
+                lines.append((incident.run_id, "after", file, again, repeat))
+    return lines
+
+
+def evidence_of(spark, built: list, folder: str) -> dict:
+    """The evidence for these incidents, as DataFrames by table name.
+
+    ``built`` has (incident, delivery) pairs whose files are under folder/<run ID>.
+    """
     import evidence
-    from pyspark.sql import DataFrame, SparkSession
+    from pyspark.sql import DataFrame
     from pyspark.sql import functions as F
 
     import dq_rules as rules
     from claim_checks import POLICY_AMOUNTS, POLICY_DATES, check_claims, typed
-    from generator.scenarios import LAST, SCENARIOS, write
+    from generator.incidents import NEWEST
 
-    spark = SparkSession.builder.getOrCreate()
-    evidence.create_tables(spark, args.ops)
-    files = sum(write(s, Path(args.volume)) for s in SCENARIOS)
-    print(f"{len(SCENARIOS)} scenarios, {files} files")
-
-    # Each scenario is loaded twice: "before" is the previous run, without the incident.
-    repeats = spark.createDataFrame(
-        [
-            (s.run_id, f"{entity}/batch_date={day}/{name}")
-            for s in SCENARIOS
-            for entity, day, name in s.loaded_twice
-        ],
-        "scenario STRING, repeated_file STRING",
+    loads = spark.createDataFrame(
+        loads_of(built),
+        "incident STRING, phase STRING, file STRING, load_run_id STRING, repeat INT",
     )
     bugs = spark.createDataFrame(
-        [(s.run_id, s.bug) for s in SCENARIOS], "scenario STRING, bug STRING"
+        [(i.run_id, ",".join(d.bugs)) for i, d in built], "incident STRING, bugs STRING"
     )
 
-    def load(entity: str) -> DataFrame:
-        paths = [f"{args.volume}/{s.run_id}/{entity}" for s in SCENARIOS]
-        raw = (
+    def read(entity: str) -> DataFrame:
+        # Exactly these files, because the folder can still hold some of an older version.
+        paths = [
+            f"{folder}/{incident.run_id}/{source}/batch_date={day}/{name}"
+            for incident, delivery in built
+            for source, day, name in delivery.files
+            if source == entity
+        ]
+        return (
             spark.read.option("header", "true")
-            .option("recursiveFileLookup", "true")
             .csv(paths)
             .withColumn("_source_file", F.col("_metadata.file_path"))
-            .withColumn("scenario", F.regexp_extract("_source_file", r"(run-[0-9a-f]{10})/", 1))
+            .withColumn("incident", F.regexp_extract("_source_file", r"(run-[0-9a-f]{10})/", 1))
             .withColumn("batch_date", F.regexp_extract("_source_file", r"batch_date=([\d-]+)/", 1))
-            .withColumn("_ingested_at", F.to_timestamp("batch_date"))
+            .withColumn("file", evidence.short_path("_source_file"))
         )
-        after = raw.withColumn("phase", F.lit("after"))
-        again = (
-            after.withColumn("repeated_file", evidence.short_path("_source_file"))
-            .join(F.broadcast(repeats), ["scenario", "repeated_file"])
-            .drop("repeated_file")
-            .withColumn("_ingested_at", F.expr("_ingested_at + INTERVAL 1 HOUR"))
+
+    def load(entity: str) -> DataFrame:
+        # A file is loaded on its own day. Repeats came after the previous run.
+        day = f"to_timestamp(if(repeat = 0, batch_date, '{NEWEST}'))"
+        time = f"{day} + make_interval(0, 0, 0, 0, repeat)"
+        return (
+            read(entity)
+            .join(F.broadcast(loads), ["incident", "file"])
+            .withColumn("_ingested_at", F.expr(time))
+            .withColumn("run_id", F.concat_ws(":", "incident", "phase"))
+            .drop("file", "repeat")
         )
-        before = raw.where(F.col("batch_date") < str(LAST)).withColumn("phase", F.lit("before"))
-        both = after.unionByName(again).unionByName(before)
-        return both.withColumn("run_id", F.concat_ws(":", "scenario", "phase"))
 
     def break_code(df: DataFrame) -> DataFrame:
-        """Apply a scenario's bug to our typed values. The raw values stay as they arrived."""
-        after = F.col("phase") == "after"
-        swapped = F.expr(
-            "try_cast(try_to_timestamp(date_format(loss_date, 'yyyy-MM-dd'), 'yyyy-dd-MM') AS DATE)"
-        )
-        return (
-            df.join(F.broadcast(bugs), "scenario")
-            .withColumn(
-                "loss_date",
-                F.when(after & (F.col("bug") == "swap_day_month"), swapped).otherwise(
-                    F.col("loss_date")
-                ),
-            )
-            .withColumn(
-                "claim_amount",
-                F.when(after & (F.col("bug") == "flip_sign"), -F.col("claim_amount")).otherwise(
-                    F.col("claim_amount")
-                ),
-            )
-        )
+        """Apply our own bugs to the typed values. The raw values stay as they arrived."""
+
+        def has(bug: str) -> str:
+            return f"phase = 'after' AND array_contains(split(bugs, ','), '{bug}')"
+
+        values = {
+            "loss_date": f"""CASE
+                WHEN {has("swap_day_month")} THEN try_cast(
+                    try_to_timestamp(date_format(loss_date, 'yyyy-MM-dd'), 'yyyy-dd-MM') AS DATE)
+                WHEN {has("add_a_year")} THEN date_add(loss_date, 365)
+                ELSE loss_date END""",
+            "claim_amount": f"if({has('flip_sign')}, -claim_amount, claim_amount)",
+            "policy_id": f"""CASE
+                WHEN {has("cut_policy_id")} THEN left(policy_id, length(policy_id) - 1)
+                WHEN {has("lose_policy_id")} THEN NULL
+                ELSE policy_id END""",
+            "copies": f"explode(if({has('double_rows')}, array(1, 2), array(1)))",
+        }
+        broken = df.join(F.broadcast(bugs), "incident")
+        for column, value in values.items():
+            broken = broken.withColumn(column, F.expr(value))
+        return broken.drop("copies", "bugs")
 
     bronze = {entity: load(entity) for entity in evidence.IDS}
     policies = typed(bronze["policies"], POLICY_DATES, POLICY_AMOUNTS).where(
@@ -95,49 +135,88 @@ def main() -> None:
     )
     silver = check_claims(bronze["claims"], policies, keys=["run_id"], after_typing=break_code)
     file_rows = None
-    for entity, df in bronze.items():
-        once = (
-            df.where("phase = 'after'")
-            .groupBy("scenario", "_source_file", "_ingested_at")
-            .agg(F.count("*").alias("n"))
-            .groupBy("scenario", "_source_file")
-            .agg(F.min("n").alias("rows_in_file"))
+    for entity in evidence.IDS:
+        rows = (
+            read(entity)
+            .groupBy("incident", "_source_file")
+            .agg(F.count("*").alias("rows_in_file"))
             .withColumn("entity", F.lit(entity))
+            .withColumn("phase", F.explode(F.array(F.lit("before"), F.lit("after"))))
+            .withColumn("run_id", F.concat_ws(":", "incident", "phase"))
+            .drop("incident", "phase")
         )
-        file_rows = once if file_rows is None else file_rows.unionByName(once)
-    phases = spark.createDataFrame([("before",), ("after",)], "phase STRING")
-    file_rows = (
-        file_rows.crossJoin(phases)
-        .withColumn("run_id", F.concat_ws(":", "scenario", "phase"))
-        .drop("scenario", "phase")
-    )
+        file_rows = rows if file_rows is None else file_rows.unionByName(rows)
 
     batches = evidence.profile(bronze, file_rows)
-    found = evidence.failures(silver, bronze["claims"], batches)
+    found = evidence.failures(silver, bronze, batches)
 
     def only(df: DataFrame, phase: str) -> DataFrame:
         return df.where(F.col("run_id").endswith(f":{phase}")).withColumn(
             "run_id", F.split("run_id", ":")[0]
         )
 
+    failures = evidence.mark_new(only(found, "after"), only(found, "before"))
+    unknown = F.col("run_id").isin([i.run_id for i, d in built if not d.raw_rows_available])
+    for column in FROM_RAW:
+        failures = failures.withColumn(column, F.when(~unknown, F.col(column)))
     runs = [
-        (s.run_id, None, f"{s.run_id}-previous", s.releases[1], s.releases[0], True)
-        for s in SCENARIOS
+        (
+            incident.run_id,
+            loading_run(incident.run_id, "previous"),
+            incident.releases[1],
+            incident.releases[0],
+            True,
+            delivery.lineage_available,
+        )
+        for incident, delivery in built
     ]
-    runs = spark.createDataFrame(runs, evidence.RUNS).withColumn(
-        "run_time", F.to_timestamp(F.lit(str(LAST)))
-    )
-    ids = [s.run_id for s in SCENARIOS]
-    marked = evidence.mark_new(only(found, "after"), only(found, "before"))
-    evidence.save(spark, args.ops, "dq_failures", marked, ids)
-    evidence.save(spark, args.ops, "dq_batches", only(batches, "after"), ids)
-    evidence.save(spark, args.ops, "dq_runs", runs, ids)
+    without_time = evidence.RUNS.replace("run_time TIMESTAMP, ", "")
+    return {
+        "dq_failures": failures,
+        "dq_batches": only(batches, "after"),
+        "dq_runs": spark.createDataFrame(runs, without_time).withColumn(
+            "run_time", F.to_timestamp(F.lit(str(NEWEST)))
+        ),
+        # The raw claims, so that a proposed query can be tried on a copy of them.
+        "scenario_claims": only(bronze["claims"], "after").select(
+            *[column.split()[0] for column in evidence.SCENARIO_CLAIMS.split(", ")]
+        ),
+    }
 
-    saved = spark.table(f"{args.ops}.dq_failures").where(F.col("run_id").isin(ids))
-    for row in (
-        saved.where("is_new").groupBy("run_id", "rule").count().orderBy("run_id", F.desc("count"))
-    ).collect():
-        print(*row)
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("--root", "--ops", "--volume"):
+        parser.add_argument(name, required=True)
+    parser.add_argument("--set", choices=CASES, default="development")
+    args = parser.parse_args()
+    sys.path[:0] = [args.root, *(f"{args.root}/{d}" for d in ("triage", "pipeline", "data"))]
+
+    import evidence
+    import yaml
+    from pyspark.sql import SparkSession
+    from pyspark.sql import functions as F
+
+    from generator.incidents import parse, write
+
+    path = Path(args.root) / "evals" / "golden" / CASES[args.set]
+    cases = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if args.set == "heldout" and any(c["status"] != "APPROVED" for c in cases):
+        raise SystemExit("The owner has not approved the held-out cases yet.")
+    incidents = [parse(c["id"], c["incident"]) for c in cases]
+    built = [(i, write(i, Path(args.volume))) for i in incidents]
+    print(f"{len(built)} incidents, {sum(len(d.files) for _, d in built)} files")
+
+    spark = SparkSession.builder.getOrCreate()
+    evidence.create_tables(spark, args.ops)
+    ids = [i.run_id for i in incidents]
+    for table, df in evidence_of(spark, built, args.volume).items():
+        evidence.save(spark, f"{args.ops}.{table}", df, ids)
+    if args.set == "development":  # What is in the held-out cases is never printed.
+        saved = spark.table(f"{args.ops}.dq_failures").where(F.col("run_id").isin(ids))
+        counts = saved.where("is_new").groupBy("run_id", "rule").count()
+        for row in counts.orderBy("run_id", F.desc("count")).collect():
+            print(*row)
 
 
 if __name__ == "__main__":
