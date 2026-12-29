@@ -252,8 +252,12 @@ review did find ways to mislead the person approving, or to act on their compute
 
 **What remains by design.** The approval step guards against the model and the data, not against
 someone who already controls the computer. Any program running as the approver could answer the prompt
-or change the proposals table. The agent saves proposals with the user's own login, because its
-restricted identity cannot write.
+or change the proposals table.
+
+The agent reads with its restricted identity, but saves proposals with the user's own full login, because
+the restricted one cannot write. The model can use neither, since fixed code makes every call, but a bug or
+tampered code could. Before the app is built, saving should get its own identity that can only
+write to a separate inbox table, away from the decisions.
 
 ## Evaluation
 

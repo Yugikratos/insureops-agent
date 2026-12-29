@@ -66,3 +66,21 @@ Checked on 2026-12-24 with one read-only call each. IDs and hostnames are left o
 
 This project uses metric views and a glossary table, because they can be created and queried with
 SQL. Domains, Pages and Genie One are not used yet.
+
+## Functions as MCP tools (phase 4)
+
+Checked on 2026-12-29.
+
+| Check | Result |
+|---|---|
+| Functions server | `/api/2.0/mcp/functions/{catalog}/{schema}` works with an identity that only has `EXECUTE` |
+| Normal speed | About 5 seconds per call, 6 to 21 after a quiet spell. The SQL itself takes under a second |
+| Stalls | Sometimes no call gets an answer for minutes. The server then returns "Provisioning resources for function execution" or a 504 |
+| Abandoned calls | The query history shows the server running them again for many minutes |
+| Function parameters | Cannot be used in `QUALIFY`. Rank in a subquery and filter outside it |
+| Default grants | Every workspace user, including a new service principal, can create tables in `workspace.default` |
+
+The stalls also happened with one call at a time, and the Databricks
+documentation gives no limit that would explain them. The client therefore sends one call at a time, waits
+longer than the server does, and never repeats a call that it gave up on. If a tool stays unreachable,
+the agent says that it does not have enough evidence.
