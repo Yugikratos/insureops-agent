@@ -86,7 +86,8 @@ version is wrong, it is `silver.claims`. Leave it empty for `not enough evidence
 ## When `not enough evidence` is the right answer
 
 - Two or more known causes each explain at least five new failing rows of the check being explained.
-- The check has fewer than five new failing rows.
+- The check has fewer than five new failing rows. This is only for checks on rows: for
+  `batch_row_count_normal`, one missing or short file is enough.
 - The raw rows or the lineage cannot be looked up, so the failure cannot be traced to where it started.
 - None of the six causes explains the failures.
 - The answer depends on whether a file is short, and there is not enough history to say.
@@ -108,6 +109,7 @@ Make them good tests:
   most obvious version of a cause if a less obvious one is just as clear.
 - **Not too easy.** Some cases should have a distraction that does not change the right answer, such as a
   release that has nothing to do with the failure, or a smaller problem in another check.
+- Leave out a claims file that never arrives. It is not settled whether one of the six causes covers it.
 - Do not name real companies, people or systems.
 
 Each case has exactly these fields:

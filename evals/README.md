@@ -177,8 +177,9 @@ told which run to look at. Nothing is saved as a proposal.
 | Development, [golden/triage.yaml](golden/triage.yaml) | 14, written by Claude Code: two for each cause, and two that must be refused | The agent was built and changed on these, so the scores show what works and not how good it is |
 | Held-out, [golden/triage_heldout.yaml](golden/triage_heldout.yaml) | 12, written by a separate agent: one for each cause, and six that must be refused | Run only once the owner has approved every case and the code is frozen |
 
-The separate agent worked from [triage_case_brief.md](triage_case_brief.md), without the agent's code, prompts
-or scores. It was not fully blind: its session also showed it the owner's list of planned fixes.
+The separate agent worked from [triage_case_brief.md](triage_case_brief.md) in a folder of its own, without the
+code, prompts, scores or planned fixes. An earlier set was replaced before it was ever run, because its
+author had seen the list of planned fixes.
 
 | Metric | Applies to | Score |
 |---|---|---|
