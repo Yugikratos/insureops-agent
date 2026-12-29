@@ -31,10 +31,14 @@ def warehouse(monkeypatch):
         def run_statement(self, statement, **values):
             self.statements.append((statement, values))
             if self.broken is not None and self.broken in statement:
-                raise sql_trial.store.StoreError("no")
+                raise sql_trial.store.StoreError("no such thing")
+            if statement.startswith("SELECT"):
+                return [[str(n) for n in self.counts]]
+            columns = [["claim_id"], ["policy_id"], ["batch_date"], ["_source_file"]]
             if statement.startswith("DESCRIBE"):
-                return [["claim_id"], ["policy_id"], ["batch_date"], ["_source_file"]]
-            return [[str(n) for n in self.counts]] if statement.startswith("SELECT") else []
+                # Databricks clusters a new table by itself, and says so below its columns.
+                return [*columns, ["# Clustering Information"], ["# col_name"]]
+            return columns if statement.startswith("SHOW COLUMNS") else []
 
     warehouse = Warehouse()
     warehouse.statements = []
@@ -45,11 +49,13 @@ def warehouse(monkeypatch):
 
 def written(statement):
     """The table that a statement creates or drops, or None if it only reads."""
+    if statement.startswith("SHOW COLUMNS IN "):
+        return None
     tree = sqlglot.parse_one(statement, read="databricks")
     if isinstance(tree, exp.Create | exp.Drop):
         assert tree.args["kind"] == "TABLE"
         return next(tree.find_all(exp.Table)).sql("databricks")
-    assert isinstance(tree, exp.Select | exp.Describe), statement
+    assert isinstance(tree, exp.Select), statement
     return None
 
 
@@ -66,6 +72,13 @@ def test_only_its_own_copies_are_written_and_both_are_dropped(warehouse, fix):
     assert [CLAIMS in s for s, _ in warehouse.statements].count(True) == 1
 
 
+def test_copies_are_compared_by_what_the_source_sent(warehouse):
+    warehouse.counts = GOOD[ONE_ROW]
+    try_query(ONE_ROW, "run-1", CLAIMS)
+    (check,) = [s for s, _ in warehouse.statements if s.startswith("SELECT")]
+    assert "to_json(struct(claim_id, policy_id))" in check
+
+
 def test_every_trial_has_copies_of_its_own(warehouse):
     warehouse.counts = GOOD[ONE_ROW]
     names = set()
@@ -76,11 +89,13 @@ def test_every_trial_has_copies_of_its_own(warehouse):
     assert len(names) == 3
 
 
-@pytest.mark.parametrize("broken", ["CREATE", "QUALIFY", "DESCRIBE", "count(DISTINCT"])
-def test_a_query_that_cannot_be_tried_is_not_offered_and_leaves_nothing(warehouse, broken):
+@pytest.mark.parametrize("broken", ["CREATE", "QUALIFY", "SHOW COLUMNS", "count(DISTINCT"])
+def test_a_query_that_cannot_be_tried_is_not_offered_and_leaves_nothing(warehouse, broken, capsys):
     warehouse.counts, warehouse.broken = GOOD[ONE_ROW], broken
     result = try_query(ONE_ROW, "run-1", CLAIMS)
     assert not result.passed and "could not be tried" in result.text
+    # The reason goes to the log. The report could end up in an issue.
+    assert "no such thing" in capsys.readouterr().out and "no such thing" not in result.text
     assert [s.split()[0] for s, _ in warehouse.statements[-2:]] == ["DROP", "DROP"]
 
 

@@ -49,7 +49,8 @@ def try_query(fix: Fix, run_id: str, claims: str) -> Trial:
         run(f"CREATE TABLE {after} AS {fix.query(copy)}")
         check = _new_format if fix.column else _one_row_per_claim
         return check(copy, after, fix.column)
-    except store.StoreError:
+    except store.StoreError as error:
+        print(f"The query could not be tried on a copy. {error}")
         return Trial(False, "the query could not be tried on a copy, so it is not offered.")
     finally:
         for table in (after, copy):
@@ -69,7 +70,7 @@ def _counts(statement: str) -> list[int]:
 
 def _one_row_per_claim(copy: str, after: str, column: str) -> Trial:
     """One row for each claim, the first by the stated rule. Only exact copies may be left out."""
-    names = [row[0] for row in store.run_statement(f"DESCRIBE TABLE {copy}")]
+    names = [row[0] for row in store.run_statement(f"SHOW COLUMNS IN {copy}")]
     content = ", ".join(name for name in names if name not in OURS)
     place = "struct({0}.batch_date, {0}._source_file, {0}._ingested_at)"
     before, claims, left, claims_left, differing, not_first = _counts(
