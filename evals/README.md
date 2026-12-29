@@ -181,6 +181,9 @@ The separate agent worked from [triage_case_brief.md](triage_case_brief.md) in a
 code, prompts, scores or planned fixes. An earlier set was replaced before it was ever run, because its
 author had seen the list of planned fixes.
 
+Rules in code choose the cause, and the model can only agree or stop the answer. So these scores mostly measure
+how well the rules cover an incident, not how well the model reasons. In the baseline the model chose the cause.
+
 | Metric | Applies to | Score |
 |---|---|---|
 | `root_cause_accuracy` | Cases with a known cause | 1 if the failed check and the cause are both right |
@@ -189,11 +192,17 @@ author had seen the list of planned fixes.
 | `evidence_validity_answered` | Reports that name a cause | The same share, without the refusals |
 | `correct_refusal` | All cases | 1 if the agent said "not enough evidence" exactly when it should, without offering a fix |
 
-If a tool gives no answer even after several retries, the report says "tool unavailable". Such an answer gets no
-scores, and the results count it separately, because it says nothing about the agent.
+If a tool gives no answer even after several retries, or the model gives none, the report says "tool unavailable".
+After three such cases in a row the suite stops, and the unfinished run is not recorded. Such an answer gets no
+scores, and the results count it separately, because it says nothing about the agent. If the agent itself fails
+with an error three times in a row, the answer is recorded as "no answer" and counts as wrong.
 
-`evidence_validity` checks details, not logic: a claim without any figure or name passes. No metric covers the
-fixes, but the results show what the trial of each proposed query counted.
+A report that names a cause without any claim scores 0 for `evidence_validity`. For each sentence that the agent
+can write, the scorer knows which column every part must come from. Of any other sentence it checks only the
+details, so one without a figure or name would pass. No metric covers the fixes, but the results show what
+the trial of each proposed query counted.
+
+`n` counts answers, not cases: 14 cases in three runs give 42.
 
 The tool server answers only about 20 calls in 11 minutes, so the runner spreads them out, and one run of the
 development set takes about 45 minutes. With `--tools-once`, later runs reuse the tool answers of the first
@@ -203,6 +212,22 @@ sees the same rows either way. The results say whether it was used.
 Results are recorded only for committed code, with the commit, each run on its own and each case on its own:
 `results/triage-DEV.json` and `results/triage-HELDOUT.json`. `results/triage-ALL.json` is the first scored run, from
 before the fixes. It is the baseline and is never written again.
+
+The results are saved after every run, so an error in a later one does not lose them. The held-out set runs
+only with `--runs 3` and only once. The screen shows only case IDs and the types of errors. After the owner has set every case to
+`APPROVED` and the file is committed:
+
+```powershell
+databricks bundle deploy
+databricks bundle run triage_scenarios --params set=heldout
+python evals/run_evals.py triage --set heldout --runs 3
+```
+
+If the first run is stopped, nothing has been saved, so start the same command again. If a later one is stopped,
+for example by the daily quota, add `--resume`: it adds only the missing runs and never repeats a finished one.
+It needs the same code, model and options, but the partial results may be committed. A run that stopped
+halfway starts again from its first case. `results/triage-HELDOUT-starts.txt` lists every start, also of runs that did not
+finish.
 
 To see what an incident looks like in the data:
 
@@ -217,10 +242,11 @@ The five in `golden/rag.yaml` were drafted with AI assistance and reviewed by th
 
 ## Thresholds
 
-[thresholds.yaml](thresholds.yaml) holds the minimums the owner approved for the `rag`, `sql` and
-`routing` suites. [thresholds.proposed.yaml](thresholds.proposed.yaml) records how each was set.
-`faithfulness`, `partial_answer_accuracy` and `premise_correction` are report only. The `triage` minimums
-are proposed and wait for the owner, so nothing checks them yet.
+[thresholds.yaml](thresholds.yaml) holds the minimums the owner approved.
+[thresholds.proposed.yaml](thresholds.proposed.yaml) records how each was set. `faithfulness`,
+`partial_answer_accuracy` and `premise_correction` are report only. For `triage`, `evidence_validity` must
+be 1.00 on the development set, and on the held-out set once it has been run. Its other scores are report
+only.
 
 CI has no Databricks login, so its eval gate does not run the eval. It checks the summary that the
 last run saved in [results/](results/):

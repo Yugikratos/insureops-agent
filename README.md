@@ -144,40 +144,57 @@ premium for cover already provided.
 The DataOps agent finds out why a data-quality check failed, or says that it does not know. It never
 changes the pipeline's data.
 
-1. After each pipeline run, a job records the evidence: which rows failed, which of them are new, what the
+Rules in code make the diagnosis, and a model double-checks it. The rules know six causes. An incident
+with any other cause should be refused, not worked out.
+
+1. The last task of the `daily_batch` job records the evidence of the pipeline run before it: which rows failed, which of them are new, what the
    same rows look like in the raw layer, and for each file its size, the runs that loaded it and any other
-   file with the same rows. Expectations cover every claim so far, so old failures would otherwise hide
-   new ones.
-2. The agent picks the check with the most new failures and calls five Unity Catalog functions through
+   file with the same rows. The checks run over every claim so far, not only the new ones, so the job
+   marks which failures are new. A pipeline run started on its own is not recorded.
+2. The agent explains one check per report: the one named in the question if it failed, or else the one with the
+   most new failures. The check on file sizes is chosen only if no other has five new failures. Other checks with new failures are named in a warning.
+   It calls up to five Unity Catalog functions through
    managed MCP: `get_dq_failures`, `profile_batches`, `compare_with_raw`, `sample_bad_rows` and
    `trace_lineage`. If one of them gives no answer, it reports "tool unavailable", because that says nothing
    about the data.
 3. Code says "not enough evidence" straight away if there are fewer than five new failing rows, no lineage
-   yet, or no raw rows or batch counts to compare. It still shows the failing rows.
+   yet, or no raw rows or batch counts to compare. It still shows the failing rows. For the check on file
+   sizes, one missing or short file is enough, and the cause must explain every file that failed.
 4. Code then checks each known cause against the evidence ([agent/causes.py](agent/causes.py)). A cause
-   passes if it explains at least five of the new failures. If two pass, or none does, the answer is again
-   "not enough evidence".
-5. A model reads the same evidence on its own, and the cause is only named if the model sees it too. Code
-   writes every fact, figure and table name in the report, each from one row of a tool result.
+   passes if it explains at least five of the new failures. If two pass, if none does, or if the only one
+   explains less than half of the failures, the answer is again "not enough evidence".
+5. A model reads the same evidence on its own, and the cause is only named if the model sees it too. Nothing
+   that the model writes reaches the report: it can only agree or stop an answer. Code writes every fact
+   and figure, each from one row of a tool result.
 6. The fix comes from a fixed list ([agent/fixes.py](agent/fixes.py)): what to ask the source for, what to
-   load again, or what to change in the pipeline. No fix writes to a table, because the pipeline manages
-   them all. Some come with a query for the pipeline to use, which is first tried on a disposable copy
+   load again, or what to change in the pipeline. No proposed SQL writes to a table. If one must be rebuilt, a
+   person starts a full refresh and the pipeline does it. Some fixes come with a query for the pipeline to use, which is first tried on a disposable copy
    with the rows counted before and after. If no safe query exists, the report says "Manual fix needed".
-7. A report that names a cause is saved as pending. Only a person can approve it, and only approval opens
-   a GitHub issue.
+7. A report that names a cause is saved as pending. Only a person can open a GitHub issue from it,
+   by approving it.
 
 | Cause | What the evidence must show | Where it starts |
 |---|---|---|
-| Late reference file | No customers or policies file came for a day, and claims point to policies that no file holds | `bronze.policies` or `bronze.customers` |
+| Late reference file | No customers or policies file came for a day. If `policy_exists` failed, claims also point to policies that no file holds, with IDs like those in the files | `bronze.policies` or `bronze.customers` |
 | File sent twice | Two different files hold the same rows | The bronze table of the file |
 | Load repeated without cleanup | Several of our own runs loaded the same file | `bronze.claims` |
 | Changed source format | From a certain day, a raw column is empty, wrong or written differently | `bronze.claims` |
 | Incomplete file | A file has under half of its usual rows | The bronze table of the file |
-| Our own code change | The raw rows are right and ours are wrong, and our code was just released | `silver.claims` |
+| Our own code change | The raw rows are right and ours are wrong, and our code was just released | `silver.claims`, or `silver.policies` if policies got lost there |
 
-A fault starts in the earliest table where it can be seen. "Usual" is the median of the last good batches
-of the same source, up to 14 of them. From half to under 80% of it, a file only gets a warning. With fewer than three
+A fault starts in the earliest table where it can be seen. "Usual" is the median of the good batches
+among the last 14 of the same source. From half to under 80% of it, a file only gets a warning. With fewer than three
 good batches, the agent says that there is not enough history.
+
+**Known limits of the evidence:**
+
+- A file that holds only a header counts as a file that never arrived.
+- A file is judged by the rows it holds now. If it was loaded while it was still being written, or replaced
+  after it was loaded, its size looks normal although rows are missing from our tables.
+- A day on which nothing arrives shows up only once a later batch has come.
+- "Released" means that the deployed git commit differs from the one in the previous recorded run. So a deploy
+  with uncommitted changes is not noticed, and a commit that only changes documents counts.
+- Fewer than 10% of a batch in a new format do not count as a change of format.
 
 The definitions were drafted with AI assistance, and the repository owner chose the causes from their own
 experience.
@@ -257,7 +274,7 @@ Failing rows come from files that other people send, so a row can contain text a
 |---|---|---|
 | Separate identity | The agent's service principal may run the five triage functions. Databricks denies it the project's tables and the proposals table | `workspace.default` and `system.ai`, which Databricks opens to every workspace user |
 | Fixed calls | Code chooses the tools and their arguments. The model cannot call anything | A misleading diagnosis |
-| Code decides | The model can only agree with a cause that passed the checks. It writes no facts, table names or SQL | Mistakes in the checks themselves |
+| Code decides | The model can only agree with a cause that passed the checks, or stop an answer. Nothing it writes reaches the report | Mistakes in the checks themselves |
 | Queries only | Proposed SQL comes from two templates. Only a single `SELECT` can be saved or approved, and it runs only on a copy in a scratch schema | Whether the fix is right for data that has not arrived yet |
 | Approval | A person types the proposal ID at a terminal before an issue opens | Other programs running as that person |
 
@@ -269,8 +286,8 @@ review did find ways to mislead the person approving, or to act on their compute
 - On Windows, a `gh.exe` planted in the current folder would have run on approval. The script now uses
   only the one on `PATH`.
 - A test scenario could have become a real issue. Only proposals from real runs can be saved or approved.
-- Environment variables could have replaced the agent's restricted identity. The agent now refuses to
-  start if they are set.
+- Environment variables could have replaced an agent's restricted identity. Both the Analyst and the DataOps
+  agent now ask Databricks who is calling, and make no call as anyone else.
 
 **What remains by design.** The approval step guards against the model and the data, not against
 someone who already controls the computer. Any program running as the approver could answer the prompt
@@ -278,9 +295,9 @@ or change the proposals table.
 
 The agent reads with its restricted identity, but saves proposals and tries queries on copies with the
 user's own full login, because the restricted one cannot write. The model can use neither, since fixed code
-makes every call, but a bug or tampered code could. Before the app is built, both should get an identity
-of their own that can only write to the scratch schema and to a separate inbox table, away from the
-decisions.
+makes every call, but a bug or tampered code could. Before the app is built, each task should get an identity of
+its own: one that can only write to the scratch schema, and one that can only write to a separate inbox
+table. Neither could then change a decision.
 
 ## Evaluation
 
@@ -367,7 +384,8 @@ The whole-graph times leave out questions that the supervisor refused, because n
 and questions for DataOps, which was a stub at the time.
 
 The CI gate checks the Analyst and routing results too: at least 0.95 for `sql_result_match`, `definition_used` and
-`routing_accuracy`, and 0.96 for `refusal_accuracy`.
+`routing_accuracy`, and 0.96 for `refusal_accuracy`. For the DataOps agent, `evidence_validity` must be 1.00, and
+the other scores are report only.
 
 ### DataOps agent
 
@@ -414,6 +432,22 @@ not reliable yet.**
 | Fixes would have failed or done harm | A fix never writes to a table. A query is tried on a copy first, or the report says "Manual fix needed" |
 | A tool that timed out counted as missing evidence | It is now reported as "tool unavailable" |
 
+**The same 14 incidents after the changes.** One recorded run on commit `7316cb2`:
+
+| Metric | Baseline | After the changes |
+|---|---|---|
+| `root_cause_accuracy` | 0.67 (8 of 12) | 1.00 (12 of 12) |
+| `upstream_table_accuracy` | 0.50 (6 of 12) | 1.00 (12 of 12) |
+| `correct_refusal` | 0.64 (9 of 14) | 1.00 (14 of 14) |
+| `evidence_validity` | 1.00 (14 of 14) | 1.00 (14 of 14), with a stricter check |
+| `evidence_validity_answered` | Not measured | 1.00 (12 of 12) |
+
+No case ended in "tool unavailable".
+
+**What the scores mean.** In the baseline a model chose the cause. Now the rules choose it, and the model can
+only agree or stop the answer. So the newer scores mostly show how well the rules cover an incident, and say
+little about how well a model reasons.
+
 The 14 incidents are now the development set: the agent was changed until it got them right, so its scores on
 them say little about new incidents. A separate agent wrote 12 more, the held-out set, for that. They
 have not been run yet. Once the owner has approved them, both sets run three times on one version of
@@ -437,6 +471,19 @@ databricks bundle run semantic_layer # creates the metric views and loads the gl
 databricks bundle run triage_tools     # creates the DataOps functions and tables
 databricks bundle run triage_scenarios # produces the development incidents
 ```
+
+The DataOps agent also needs its own identity, created once, and one more `daily_batch` run after `triage_tools`:
+
+```powershell
+pip install -e ".[agent,evals]"
+python scripts/setup_readonly_principal.py --identity dataops --admin-profile insureops
+databricks bundle run daily_batch
+python -c "from agent.supervisor import ask; print(ask('Why did the last data-quality check fail?')['answer'])"
+```
+
+If the answer names a cause, the report is saved as a proposal for you to review, unless this failure already has
+a proposal. The answer says which. Opening an issue also needs
+the GitHub CLI.
 
 To commit, stage your files and use the helper. It refuses if lint, formatting or a fast test fails:
 

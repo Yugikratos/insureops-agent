@@ -87,11 +87,20 @@ routing:
     gate: true
     note: "Draft questions only. Set this again once the owner's questions are added."
 
-# NOT APPROVED YET. Same rule, from the single scored run of 2026-12-29 over 14 draft cases.
-# Three of the four are proposed as report only: a gate at these levels would lock in a poor
-# baseline, and triage-09 and triage-10 fail because of a bug. Set them again once it is fixed.
-
+# Claude Code proposed 0.92 for evidence_validity, from the single scored run of 2026-12-29 over 14
+# draft cases. The owner decided on 1.00, and on report only for the other triage scores.
 triage:
+  evidence_validity:
+    minimum: 1.00
+    baseline: 1.000
+    questions: 14
+    gate: true
+  evidence_validity_answered:
+    minimum: 1.00
+    baseline: 1.000
+    questions: 9
+    gate: false
+    note: "The same check without the refusals. It is part of evidence_validity, so it needs no gate of its own."
   root_cause_accuracy:
     minimum: 0.58
     baseline: 0.667
@@ -107,8 +116,3 @@ triage:
     baseline: 0.643
     questions: 14
     gate: false
-  evidence_validity:
-    minimum: 0.92
-    baseline: 1.000
-    questions: 14
-    gate: true
