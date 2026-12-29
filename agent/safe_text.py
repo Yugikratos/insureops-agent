@@ -39,7 +39,12 @@ def wrap(text: str, width: int = WIDTH, max_lines: int = 200) -> list[str]:
     for line in text.split("\n"):
         # A long gap has no meaning here, and could move text out of sight.
         line = re.sub(r"(?<=\S) {9,}", lambda m: f" [{len(m[0])} spaces] ", line.rstrip())
-        lines += [line[i : i + width] for i in range(0, len(line), width)] or [""]
+        while len(line) > width:
+            # Between two words if possible. The space stays, so that no character is lost.
+            cut = line.rfind(" ", width // 2, width) + 1 or width
+            lines.append(line[:cut])
+            line = line[cut:]
+        lines.append(line)
     shown = [x for i, x in enumerate(lines) if x or (i and lines[i - 1])]
     if len(shown) > max_lines:
         cut = len(shown) - max_lines

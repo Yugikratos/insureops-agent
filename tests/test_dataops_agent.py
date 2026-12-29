@@ -267,7 +267,7 @@ def test_other_checks_that_may_have_another_cause_are_named(lab):
     report = dataops.triage()
     assert report.root_cause == "load_repeated_without_cleanup"
     assert report.warnings == [
-        "This report explains only claim_not_duplicate. Other checks have new failures too: "
+        "This report is about claim_not_duplicate only. Other checks have new failures too: "
         "policy_exists (150), batch_row_count_normal (1)."
     ]
 

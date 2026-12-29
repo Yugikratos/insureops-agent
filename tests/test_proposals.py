@@ -16,7 +16,7 @@ from test_dataops_agent import lab  # noqa: F401
 
 from agent import proposals as store
 from agent.agents import dataops
-from agent.safe_text import is_query, plain_sql, sql_action, visible
+from agent.safe_text import is_query, plain_sql, sql_action, visible, wrap
 from agent.settings import profile_client
 
 ROOT = Path(__file__).parents[1]
@@ -700,6 +700,13 @@ def test_text_that_wraps_cannot_imitate_our_labels(table, person, capsys, monkey
     assert [r for r in rows if r.startswith("Proposed SQL")] == [
         "Proposed SQL (this script never runs it)"
     ]
+
+
+def test_a_long_line_is_cut_between_words_and_nothing_is_lost():
+    text = "a copy of the same file, loaded by another run " * 5 + "x" * 130
+    lines = wrap(text, 100)
+    assert "".join(lines) == text and all(len(line) <= 100 for line in lines)
+    assert [line[-1] for line in lines] == [" ", " ", "x", "x"]
 
 
 def test_sql_is_rewritten_without_comments_or_padding():

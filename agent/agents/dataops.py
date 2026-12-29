@@ -290,7 +290,7 @@ def other_checks(failures: list[dict], rule: str) -> list[str]:
     if not found:
         return []
     names = ", ".join(f"{name} ({count})" for name, count in found.items())
-    return [f"This report explains only {rule}. Other checks have new failures too: {names}."]
+    return [f"This report is about {rule} only. Other checks have new failures too: {names}."]
 
 
 def shown_value(value: object) -> str:
