@@ -77,10 +77,12 @@ Checked on 2026-12-29.
 | Normal speed | About 5 seconds per call, 6 to 21 after a quiet spell. The SQL itself takes under a second |
 | Stalls | Sometimes no call gets an answer for minutes. The server then returns "Provisioning resources for function execution" or a 504 |
 | Abandoned calls | The query history shows the server running them again for many minutes |
-| Function parameters | Cannot be used in `QUALIFY`. Rank in a subquery and filter outside it |
+| Function parameters | Cannot be used in `QUALIFY`, or in a subquery inside `EXISTS`. Rank in a subquery, or join |
+| Lineage of raw tables | `system.access.table_lineage` lists them with an empty source, because they are loaded from files |
+| File paths | The pipeline stores `/Volumes/...` for a file, and a direct read of the same file reports `dbfs:/Volumes/...` |
 | Default grants | Every workspace user, including a new service principal, can create tables in `workspace.default` |
 
 The stalls also happened with one call at a time, and the Databricks
 documentation gives no limit that would explain them. The client therefore sends one call at a time, waits
 longer than the server does, and never repeats a call that it gave up on. If a tool stays unreachable,
-the agent says that it does not have enough evidence.
+the agent reports it as unavailable, which is not the same as too little evidence.

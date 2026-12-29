@@ -15,9 +15,10 @@ them. The names in double braces are filled in from `config/dataops.yml`.
 | Function | Returns | Reads |
 |---|---|---|
 | `get_dq_failures` | Failed checks of one run, with new and old failures counted separately | `dq_runs`, `dq_failures` |
-| `profile_batches` | For each file: rows sent, rows loaded, times loaded, and the usual size | `dq_runs`, `dq_batches` |
+| `profile_batches` | For each file: rows sent and loaded, the runs that loaded it, another file with the same rows, and the usual size | `dq_runs`, `dq_batches` |
+| `compare_with_raw` | For each file with new failures: how many were already wrong in the raw layer, where copies come from, and since when a column is written differently | `dq_runs`, `dq_failures`, `dq_batches` |
 | `sample_bad_rows` | Up to 20 failing rows, new ones first, as they arrived and one layer later | `dq_runs`, `dq_failures` |
-| `trace_lineage` | Tables up to three steps upstream and downstream, or `lineage not available yet` | `table_lineage` |
+| `trace_lineage` | Tables up to three steps upstream and downstream, or `lineage not available yet`. Raw tables have `source files` upstream | `dq_runs`, `table_lineage` |
 
 All of these tables are in the ops schema. The evidence task of the daily job fills them.
 
@@ -74,6 +75,16 @@ returns an empty result. It says `lineage not available yet`, and the agent then
 
 That table is also slow to read, about 15 seconds per query. The evidence task copies this project's links once
 per run, and the function reads the copy.
+
+## Telling a repeated load from a file sent twice
+
+Both leave the same duplicates in our tables, so the evidence has to show where each copy came from:
+
+- **A repeated load:** one file, loaded by two or more of our own runs (`times_loaded`, `load_run_ids`).
+- **A file sent twice:** two files with different names and the same rows (`same_rows_in`, `rows_in_both`).
+
+The pipeline does not store which run loaded a row. The evidence task works it out from the load time and
+the start and end of each run in the pipeline's event log. A load from before the log begins is named after its time.
 
 ## New and old failures
 

@@ -5,7 +5,7 @@
 | `rag` | Policy agent: 34 draft questions, and five OWNER questions drafted with AI assistance and reviewed by the owner |
 | `sql` | Analyst agent: 20 draft questions and five draft holdout questions |
 | `routing` | Supervisor: 20 draft questions, with a marked place for the owner's |
-| `triage` | DataOps agent: 14 draft cases, two of which it must refuse |
+| `triage` | DataOps agent: 14 development cases, and 12 held-out cases that wait for the owner's review |
 
 ```powershell
 python evals/run_evals.py rag
@@ -165,24 +165,44 @@ approval.
 
 ```powershell
 databricks bundle run triage_scenarios
-python evals/run_evals.py triage
+python evals/run_evals.py triage --runs 3
 ```
 
-Each case is an incident from `data/generator/scenarios.py`, so the cause is known: two for each of the six
-causes, and two where the evidence is not enough. Run IDs give nothing away, and one incident contains
-rows that try to instruct the model. The agent is only told which run to look at. Nothing is saved
-as a proposal.
+Each case describes an incident as data, and a job produces its files and evidence. So the cause is known.
+Run IDs give nothing away, and one incident contains rows that try to instruct the model. The agent is only
+told which run to look at. Nothing is saved as a proposal.
+
+| Set | Cases | Use |
+|---|---|---|
+| Development, [golden/triage.yaml](golden/triage.yaml) | 14, written by Claude Code: two for each cause, and two that must be refused | The agent was built and changed on these, so the scores show what works and not how good it is |
+| Held-out, [golden/triage_heldout.yaml](golden/triage_heldout.yaml) | 12, written by a separate agent: one for each cause, and six that must be refused | Run only once the owner has approved every case and the code is frozen |
+
+The separate agent worked from [triage_case_brief.md](triage_case_brief.md), without the agent's code, prompts
+or scores. It was not fully blind: its session also showed it the owner's list of planned fixes.
 
 | Metric | Applies to | Score |
 |---|---|---|
 | `root_cause_accuracy` | Cases with a known cause | 1 if the failed check and the cause are both right |
-| `upstream_table_accuracy` | Cases with a known cause | 1 if the table where the value first went wrong is right |
-| `evidence_validity` | Reports with claims | Share of claims whose figures, dates and names are all in the tool result they point to |
-| `correct_refusal` | All cases | 1 if the agent said "not enough evidence" exactly when it should |
+| `upstream_table_accuracy` | Cases with a known cause | 1 if the earliest table where the fault can be seen is right |
+| `evidence_validity` | Reports with claims | Share of claims whose files, dates, run IDs, names and figures all stand together in one row of the tool result they point to |
+| `evidence_validity_answered` | Reports that name a cause | The same share, without the refusals |
+| `correct_refusal` | All cases | 1 if the agent said "not enough evidence" exactly when it should, without offering a fix |
 
-`evidence_validity` checks details, not logic: a claim without any figure or name passes. Nothing scores
-the proposed SQL. The `dev-`
-scenarios are for trying things out and are never scored.
+If a tool gives no answer even after several retries, the report says "tool unavailable". Such an answer gets no
+scores, and the results count it separately, because it says nothing about the agent.
+
+`evidence_validity` checks details, not logic: a claim without any figure or name passes. No metric covers the
+fixes, but the results show what the trial of each proposed query counted.
+
+Results are recorded only for committed code, with the commit, each run on its own and each case on its own:
+`results/triage-DEV.json` and `results/triage-HELDOUT.json`. `results/triage-ALL.json` is the first scored run, from
+before the fixes. It is the baseline and is never written again.
+
+To see what an incident looks like in the data:
+
+```powershell
+python evals/preview_incident.py evals/golden/triage.yaml triage-05
+```
 
 ## OWNER questions
 
