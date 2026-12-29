@@ -343,8 +343,41 @@ One run over 20 draft questions written by Claude Code. There are no owner quest
 The whole-graph times leave out questions that the supervisor refused, because no agent runs for them,
 and questions for DataOps, which was a stub at the time.
 
-The CI gate checks these results too: at least 0.95 for `sql_result_match`, `definition_used` and
+The CI gate checks the Analyst and routing results too: at least 0.95 for `sql_result_match`, `definition_used` and
 `routing_accuracy`, and 0.96 for `refusal_accuracy`.
+
+### DataOps agent
+
+One scored run over 14 draft incidents written by Claude Code, with nothing changed afterwards. **This agent is
+not reliable yet.**
+
+| Metric | Result |
+|---|---|
+| `root_cause_accuracy` | 0.67 (8 of 12) |
+| `upstream_table_accuracy` | 0.50 (6 of 12) |
+| `correct_refusal` | 0.64 (9 of 14) |
+| `evidence_validity` | 1.00 (14 of 14) |
+
+| Cause | Result |
+|---|---|
+| Late reference file, own code change | Right in all four cases |
+| File sent twice | Right in both cases |
+| Changed source format | Right cause in both, but named the silver table instead of the raw one |
+| Load repeated without cleanup | Refused both: it thought a file sent twice also fitted |
+| Incomplete file | Refused both, because of a bug |
+| Not enough evidence | Refused the case with too few rows. Named one cause where two fitted |
+
+**Known limitations:**
+
+- **An incomplete file is never recognised.** The agent refuses when a table has no upstream lineage, but
+  raw tables are loaded from files and never have any.
+- **Answers can vary.** An earlier attempt stopped after four cases because of an output error. In it, the agent
+  got one repeated load right that it refused in the scored run.
+- **Many proposed fixes would not work, or would do harm.** Four of the seven change `silver.claims`, a
+  materialized view that Databricks does not let anyone update. Two others would delete every copy of a
+  duplicated claim. Nothing scores the SQL, so read it as a starting point.
+
+There is no CI gate on these results until the owner approves minimums.
 
 ## Run it
 

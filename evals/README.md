@@ -180,7 +180,8 @@ as a proposal.
 | `evidence_validity` | Reports with claims | Share of claims whose figures, dates and names are all in the tool result they point to |
 | `correct_refusal` | All cases | 1 if the agent said "not enough evidence" exactly when it should |
 
-`evidence_validity` checks details, not logic: a claim without any figure or name passes. The `dev-`
+`evidence_validity` checks details, not logic: a claim without any figure or name passes. Nothing scores
+the proposed SQL. The `dev-`
 scenarios are for trying things out and are never scored.
 
 ## OWNER questions
@@ -192,7 +193,8 @@ The five in `golden/rag.yaml` were drafted with AI assistance and reviewed by th
 
 [thresholds.yaml](thresholds.yaml) holds the minimums the owner approved for the `rag`, `sql` and
 `routing` suites. [thresholds.proposed.yaml](thresholds.proposed.yaml) records how each was set.
-`faithfulness`, `partial_answer_accuracy` and `premise_correction` are report only.
+`faithfulness`, `partial_answer_accuracy` and `premise_correction` are report only. The `triage` minimums
+are proposed and wait for the owner, so nothing checks them yet.
 
 CI has no Databricks login, so its eval gate does not run the eval. It checks the summary that the
 last run saved in [results/](results/):
