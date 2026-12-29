@@ -416,6 +416,10 @@ def run_triage() -> dict:
 
 
 def main() -> None:
+    # Windows writes redirected output in a legacy encoding, which cannot hold every character
+    # that a model or MLflow prints. That once stopped a run halfway.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite", choices=SUITES)
     parser.add_argument("--retrieval-only", action="store_true")
