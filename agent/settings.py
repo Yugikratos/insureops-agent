@@ -90,25 +90,39 @@ def dataops_settings() -> DataOpsSettings:
     )
 
 
+# The service principals of the agents (scripts/setup_readonly_principal.py). Each one shares its
+# name with a local CLI profile.
+IDENTITIES = {"analyst": "insureops-readonly", "dataops": "insureops-dataops"}
 # These replace a CLI profile's own values without any warning.
 OVERRIDES = ("DATABRICKS_HOST", "DATABRICKS_TOKEN", "DATABRICKS_CLIENT_ID")
 
 
-def profile_client(profile: str, env: Mapping[str, str] | None = None):
-    """A workspace client that is certain to use the named profile's identity."""
+class WrongIdentity(RuntimeError):
+    """A profile would act as someone else. The message is safe to show."""
+
+
+def profile_client(profile: str, env: Mapping[str, str] | None = None, *, identity: str = ""):
+    """A workspace client that is certain to use the named profile's identity.
+
+    ``identity`` is the name of the service principal that it must be. Databricks itself is asked,
+    because other settings, such as another configuration file, can swap the identity as well.
+    """
     env = os.environ if env is None else env
     found = [name for name in OVERRIDES if env.get(name)]
     if found:
-        raise RuntimeError(f"Unset {', '.join(found)}: it would override the profile {profile}.")
+        raise WrongIdentity(f"Unset {', '.join(found)}: it would override the profile {profile}.")
     from databricks.sdk import WorkspaceClient
 
-    return WorkspaceClient(profile=profile)
+    w = WorkspaceClient(profile=profile)
+    if identity and w.current_user.me().display_name != identity:
+        raise WrongIdentity(f"The profile {profile} does not sign in as {identity}.")
+    return w
 
 
 def readonly_profile(env: Mapping[str, str] | None = None) -> str:
     """CLI profile of the read-only service principal (see scripts/setup_readonly_principal.py)."""
     env = os.environ if env is None else env
-    return env.get("DATABRICKS_READONLY_PROFILE") or "insureops-readonly"
+    return env.get("DATABRICKS_READONLY_PROFILE") or IDENTITIES["analyst"]
 
 
 @lru_cache(maxsize=1)

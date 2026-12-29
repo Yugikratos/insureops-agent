@@ -21,7 +21,8 @@ from functools import lru_cache
 
 from pydantic import BaseModel
 
-from agent.settings import analyst_settings, dataops_settings, profile_client
+from agent.safe_text import error_code
+from agent.settings import WrongIdentity, analyst_settings, dataops_settings, profile_client
 
 TABLE = f"{dataops_settings().ops_schema}.triage_proposals"
 RUNS = f"{dataops_settings().ops_schema}.dq_runs"
@@ -46,7 +47,7 @@ STALE_MINUTES = 15
 
 
 class StoreError(RuntimeError):
-    """The proposals table could not be read or written."""
+    """A statement did not run. The message is safe to show: it names the kind of error only."""
 
 
 class Proposal(BaseModel):
@@ -65,6 +66,10 @@ class Proposal(BaseModel):
     def intact(self) -> bool:
         """Whether the stored content still matches its hash."""
         return hash_content(self.report, self.evidence) == self.content_hash
+
+    def holds(self, report: BaseModel) -> bool:
+        """Whether this is the proposal of exactly this report."""
+        return self.report == _to_json(report)
 
 
 def hash_content(report: str, evidence: str) -> str:
@@ -88,7 +93,7 @@ def _client():
         raise StoreError("Set DATABRICKS_CONFIG_PROFILE to your own CLI profile first.")
     try:
         w = profile_client(profile)
-    except RuntimeError as error:
+    except WrongIdentity as error:
         raise StoreError(str(error)) from None
     name = analyst_settings().sql_warehouse
     return w, next(x.id for x in w.warehouses.list() if x.name == name)
@@ -96,6 +101,16 @@ def _client():
 
 def run_statement(statement: str, timeout_seconds: int = 120, **values: str) -> list[list]:
     """Run a statement that our own code wrote. Values are only ever sent as parameters."""
+    try:
+        return _run(statement, timeout_seconds, values)
+    except StoreError:
+        raise
+    except Exception as error:
+        # The SDK has errors of its own, such as for a lost connection.
+        raise StoreError(f"Databricks gave no answer ({type(error).__name__}).") from None
+
+
+def _run(statement: str, timeout_seconds: int, values: dict[str, str]) -> list[list]:
     from databricks.sdk.service.sql import StatementParameterListItem
 
     w, warehouse = _client()
@@ -110,8 +125,8 @@ def run_statement(statement: str, timeout_seconds: int = 120, **values: str) -> 
         time.sleep(1)
         result = api.get_statement(result.statement_id)
     if result.status.state.value != "SUCCEEDED":
-        message = result.status.error.message if result.status.error else "it was cancelled"
-        raise StoreError(f"The statement failed: {message}")
+        message = result.status.error.message if result.status.error else ""
+        raise StoreError(f"The statement failed ({error_code(message)}).")
     return (result.result and result.result.data_array) or []
 
 
@@ -142,7 +157,7 @@ def save_pending(report: BaseModel | dict, evidence: object, run_id: str) -> str
     if not is_real_run(run_id):
         raise ValueError("Only a recorded, real pipeline run can have a proposal")
     # Imported here, because the job that only creates the table does not install the SQL parser.
-    from agent.safe_text import is_query
+    from agent.safe_sql import is_query
 
     report_json, evidence_json = _to_json(report), _to_json(evidence)
     content = json.loads(report_json)

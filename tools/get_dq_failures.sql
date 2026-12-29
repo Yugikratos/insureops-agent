@@ -23,4 +23,4 @@ RETURN
     c.previous_code_version IS NOT NULL AND c.previous_code_version <> c.code_version
   FROM chosen c JOIN {{ops}}.dq_failures f ON f.run_id = c.run_id
   GROUP BY ALL
-  ORDER BY count_if(f.is_new) DESC, f.rule;
+  ORDER BY count_if(f.is_new) DESC, f.rule, concat('{{prefix}}', f.checked_table);

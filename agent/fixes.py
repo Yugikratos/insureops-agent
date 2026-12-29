@@ -14,7 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 
-from agent.causes import Cause, Finding
+from agent.causes import MISSING, Cause, Finding
+from agent.safe_text import listing, quoted
 
 DATE, AMOUNT = "DATE", "DECIMAL(18, 2)"
 # How to read a value in each format, with @ for the column. Each one reads nothing but its own
@@ -49,6 +50,10 @@ TYPES = {
     "paid_amount": AMOUNT,
 }
 READERS = {column: _DATES if kind == DATE else _AMOUNTS for column, kind in TYPES.items()}
+# One check reads these three, so a fix for one of them does not help if another changed as well.
+CHECKED_TOGETHER = ("reported_date", "assessed_amount", "paid_amount")
+# The values that did not fit the raw table, without the path of the file that Auto Loader adds.
+RESCUED = 'regexp_replace(_rescued_data, \'"_file_path" *: *"[^"]*"\', \'\')'
 
 MANUAL = "Manual fix needed"
 KEPT = (
@@ -108,31 +113,41 @@ def propose(finding: Finding) -> Fix:
 # --- One fix for each cause
 
 
+def _days(files: list[dict] | tuple[dict, ...], kind: str = "") -> str:
+    """Which file of which day, for each of them."""
+    return listing([f"the {kind}{f['entity']} file of {f['batch_date']}" for f in files])
+
+
 def _late_reference_file(finding: Finding) -> Fix:
-    entity, day = finding.files[0]["entity"], finding.files[0]["batch_date"]
+    it, folder = ("it", "folder") if len(finding.files) == 1 else ("them", "folders")
     again = (
         " The next run checks every claim again, so claims that were rejected only for this are "
         "then accepted."
-        if entity == "policies"
+        if any(f["entity"] == "policies" for f in finding.files)
         else ""
     )
     return Fix(
-        f"Source: ask for the {entity} file of {day}. Reload: put it in the landing folder of "
-        f"that day and run the pipeline again.{again} {MANUAL}: SQL cannot replace a file that has "
-        "not arrived."
+        f"Source: ask for {_days(finding.files)}. Reload: put {it} in the landing {folder} of "
+        f"{'that day' if it == 'it' else 'those days'} and run the pipeline again.{again} "
+        f"{MANUAL}: SQL cannot replace a file that has not arrived."
     )
 
 
 def _file_sent_twice(finding: Finding) -> Fix:
-    first = finding.files[0]
-    source = f"Source: tell them that {first['source_file']} repeats {first['same_rows_in']}"
-    if finding.table != "bronze.claims":
-        return Fix(
-            f"{source}, and ask for the {first['entity']} file that is due. {MANUAL}: SQL cannot "
-            "replace a file that has not arrived."
+    found = []
+    for f in finding.files:
+        name, other, both = quoted(f["source_file"]), quoted(f["same_rows_in"]), f["rows_in_both"]
+        more = f["rows_in_file"] - both
+        # The second file can also be the complete one, sent after a first that was cut off.
+        found.append(
+            f"{name} holds all {both} rows of {other} and {more} more"
+            if more
+            else f"{name} repeats {other}"
         )
+    due = [f for f in finding.files if f["size_status"] == MISSING]
+    ask = f" Ask for {_days(due)} too, because only old rows came for it." if due else ""
     return Fix(
-        f"{source}, and ask them to stop.",
+        f"Source: tell them that {listing(found)}, and ask them to send each row only once.{ask}",
         one_row_per_claim,
         "Pipeline: read the raw claims with the query below, so that a repeated file changes "
         f"nothing. {KEPT}",
@@ -173,20 +188,26 @@ def _source_format_changed(finding: Finding) -> Fix:
 
 
 def _incomplete_file(finding: Finding) -> Fix:
-    first = finding.files[0]
+    names = listing([quoted(f["source_file"]) for f in finding.files])
+    tables = listing([f"bronze.{f['entity']}" for f in finding.files])
+    it = "it" if " and " not in tables else "them"
     return Fix(
-        f"Source: ask for the complete {first['entity']} file of {first['batch_date']}. Reload: "
-        f"replace {first['source_file']} with it and run a full refresh of {finding.table} and "
-        "the tables built from it, because a normal run skips a file name that it has loaded "
-        f"before. {FULL_REFRESH} "
-        f"{MANUAL}: SQL cannot bring back rows that were never sent."
+        f"Source: ask for {_days(finding.files, 'complete ')}. Reload: put the complete data in "
+        f"place of {names} and run a full refresh of {tables} and the tables built from {it}, "
+        "because a normal run skips a file name that it has loaded before. "
+        f"{FULL_REFRESH} {MANUAL}: SQL cannot bring back rows that were never sent."
     )
 
 
 def _own_code_change(finding: Finding) -> Fix:
+    again = f"run the pipeline again. It builds {finding.table} from the raw rows, which are right."
+    if finding.table == "silver.policies":
+        again = (
+            f"run a full refresh of {finding.table} and the tables built from it, because a normal "
+            "run reads each raw policy only once."
+        )
     return Fix(
-        "Pipeline: undo or correct the last release, then run the pipeline again. It builds "
-        f"{finding.table} from the raw rows, which are right. {MANUAL}: the mistake is in our "
+        f"Pipeline: undo or correct the last release, then {again} {MANUAL}: the mistake is in our "
         "code, not in the data."
     )
 

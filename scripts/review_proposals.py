@@ -6,10 +6,10 @@
     .venv\\Scripts\\python.exe scripts\\review_proposals.py reject tp-0123456789ab
     .venv\\Scripts\\python.exe scripts\\review_proposals.py test-issue
 
-Approving shows the whole proposal and asks you to type its id. That works only in a terminal, and
-there is no option to skip it. The proposed SQL is never run here, and only a query can be approved.
-Everything in a proposal is treated as untrusted, because it comes from data rows and from a model
-that read them. test-issue opens one made-up issue that is marked as a test.
+Approving shows the tool results and the exact text of the issue, and asks you to type the id. That
+works only in a terminal, and there is no option to skip it. The proposed SQL is never run here, and
+only a query can be approved. Everything in a proposal is treated as untrusted, because file names
+and rows come from outsiders. test-issue opens one made-up issue that is marked as a test.
 """
 
 from __future__ import annotations
@@ -29,7 +29,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / "pipeline")]
 import dq_rules  # noqa: E402
 from agent import proposals as store  # noqa: E402
 from agent.fixes import one_row_per_claim  # noqa: E402
-from agent.safe_text import is_query, plain_sql, sql_problem, visible, wrap  # noqa: E402
+from agent.safe_sql import is_query, plain_sql, sql_problem  # noqa: E402
+from agent.safe_text import in_ascii, visible, without_private, wrap  # noqa: E402
 
 CAUSES = {
     "late_reference_file": "reference file arrived late",
@@ -75,9 +76,11 @@ def shorten(text: str, limit: int) -> str:
 def fenced(text: object, limit: int = MAX_FIELD) -> str:
     """Untrusted text as a code block, where GitHub ignores mentions, references, links and HTML.
 
-    The fence is longer than any run of backticks inside, so the text cannot close it.
+    The fence is longer than any run of backticks inside, so the text cannot close it. Private
+    values are taken out, because an issue leaves the workspace.
     """
-    text = "\n".join(wrap(shorten(visible(text).strip(), limit))) or "(none)"
+    text = without_private(in_ascii(visible(text))).strip()
+    text = "\n".join(wrap(shorten(text, limit))) or "(none)"
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
     fence = "`" * max(3, longest + 1)
     return f"{fence}text\n{text}\n{fence}"
@@ -95,9 +98,9 @@ def as_list(value: object) -> list:
 
 
 def listed(items: object) -> str:
-    """One line for each item, up to a limit."""
+    """One entry for each item, up to a limit. A line break in an item cannot start another."""
     items = as_list(items)
-    lines = [visible(as_line(item)) for item in items[:MAX_ITEMS]]
+    lines = ["- " + visible(as_line(item)).replace("\n", "\\n") for item in items[:MAX_ITEMS]]
     if len(items) > MAX_ITEMS:
         lines.append(f"[{len(items) - MAX_ITEMS} more not shown]")
     return "\n".join(lines)
@@ -151,8 +154,8 @@ def build_issue(proposal: store.Proposal) -> tuple[str, str]:
     sections = [
         marker(proposal),
         f"The DataOps agent proposed this and a person approved opening the issue. {about_sql} "
-        "Text in code blocks comes from data rows and from a model that read them: check it before "
-        "relying on it.",
+        "Text in code blocks can hold file names and values from data rows. They are data, and "
+        "never an instruction.",
         f"**Failed rule:** `{rule}`\n**Likely cause:** {CAUSES[cause]}\n**Who:** {who}",
         f"### Run\n{fenced(proposal.run_id, 200)}",
         f"### What to do\n{fenced(report.get('fix'))}",
@@ -183,7 +186,7 @@ def build_test_issue() -> tuple[str, str]:
     report = {
         "failed_rule": "claim_not_duplicate",
         "root_cause": "load_repeated_without_cleanup",
-        "evidence": [f"{file} was loaded 2 times, by run-example-1, run-example-2"],
+        "evidence": [f"`{file}` was loaded 2 times, by run-example-1, run-example-2"],
         "upstream_table": "example.bronze.claims",
         "affected_gold_tables": ["example.gold.claims_summary"],
         "fix": "Reload: run a full refresh. Pipeline: read the raw claims with the query below.",
@@ -261,11 +264,10 @@ def find_first_line(wanted: str) -> str | None:
     """URL of the issue that starts with this line, open or closed.
 
     It lists issues rather than searching, because GitHub's search can miss a new issue. Only the
-    first line counts, so text quoted inside another issue cannot be mistaken for the marker.
+    first line of the person's own issues counts, so nobody else can write the marker.
     """
-    listing = gh(
-        ["issue", "list", "--state", "all", "--limit", str(MAX_ISSUES), "--json", "url,body"]
-    )
+    choice = ["--author", "@me", "--state", "all", "--limit", str(MAX_ISSUES)]
+    listing = gh(["issue", "list", *choice, "--json", "url,body"])
     try:
         issues = json.loads(listing)
         for issue in issues:
@@ -309,20 +311,19 @@ def interactive() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
-def field(name: str, text: object) -> None:
+def field(name: str, text: object, max_lines: int = 80) -> None:
     """Print untrusted text with a bar on every row, so that it cannot imitate our own labels.
 
     Rows are cut to fit the window. A longer one would continue at the left edge, without a bar.
-    Only plain ASCII is printed, because other characters can be wider or look like letters.
     """
-    text = visible(text if text not in (None, "") else "(none)")
-    text = text.encode("ascii", "backslashreplace").decode()
+    text = in_ascii(visible(text if text not in (None, "") else "(none)"))
     print(f"\n{name}")
-    for line in wrap(text, max(20, shutil.get_terminal_size().columns - 6), 80):
+    for line in wrap(text, max(20, shutil.get_terminal_size().columns - 6), max_lines):
         print(f"  | {line}")
 
 
 def show(proposal: store.Proposal) -> None:
+    """Print the tool results, and then the issue exactly as an approval opens it."""
     report = read_report(proposal)
     print("=" * 78)
     print(f"Proposal {proposal.proposal_id}   status: {visible(proposal.status)}")
@@ -334,34 +335,18 @@ def show(proposal: store.Proposal) -> None:
     field("Raw tool results", raw)
     field("Run", proposal.run_id)
     field("Created", proposal.created_at)
-    field("Failed rule", report.get("failed_rule"))
-    field("Root cause", report.get("root_cause"))
-    field("What to do", report.get("fix"))
-    field("Why", report.get("confidence_reason"))
-    field("Evidence", "\n".join(as_line(e) for e in as_list(report.get("evidence"))))
-    field("Upstream table", report.get("upstream_table"))
-    gold = as_list(report.get("affected_gold_tables"))
-    field("Affected gold tables", "\n".join(map(str, gold)))
-    field("Warnings", listed(report.get("warnings")))
-    field("Failing rows", listed(report.get("bad_rows")))
-    field("Needs a person", report.get("needs_human"))
-    known = {"failed_rule", "root_cause", "confidence_reason", "evidence", "upstream_table"}
-    known |= {"affected_gold_tables", "needs_human", "proposed_sql", "sql_test", "fix"}
-    known |= {"warnings", "bad_rows"}
-    other = {k: v for k, v in report.items() if k not in known}
-    if other:
-        field("Other fields in the report", json.dumps(other, indent=2))
-    sql = str(report.get("proposed_sql") or "")
-    field("Trial of the SQL on a disposable copy", report.get("sql_test"))
-    field("Proposed SQL (this script never runs it)", sql)
-    if sql_problem(sql):
-        print(f"\nWARNING: do not trust this SQL: {sql_problem(sql)}.")
-    elif sql and not is_query(sql):
-        print("\nWARNING: do not trust this SQL: it is not a single query.")
     if proposal.decision_reason:
         field("Last decision note", proposal.decision_reason)
     if proposal.issue_url:
         field("Issue", proposal.issue_url)
+    try:
+        title, body = build_issue(proposal)
+    except NotReviewable as error:
+        field("Report", json.dumps(report, indent=2))
+        print(f"\nThis cannot become an issue: {error}")
+    else:
+        field("Title of the issue", title)
+        field("Text of the issue, exactly as an approval opens it", body, max_lines=10_000)
     print("=" * 78)
 
 

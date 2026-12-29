@@ -14,13 +14,14 @@ import secrets
 from dataclasses import dataclass
 
 from agent import proposals as store
-from agent.fixes import TYPES, Fix
+from agent.fixes import CHECKED_TOGETHER, RESCUED, TYPES, Fix
+from agent.safe_text import identifier
 from agent.settings import dataops_settings
 
 SCRATCH = dataops_settings().scratch_schema
 SCENARIO_CLAIMS = f"{dataops_settings().ops_schema}.scenario_claims"
 # What our own side adds to a raw row. Copies of a row can differ in these and still be the same.
-OURS = {"batch_date", "_source_file", "_ingested_at", "_rescued_data", "run_id"}
+OURS = {"batch_date", "_source_file", "_ingested_at"}
 
 
 @dataclass(frozen=True)
@@ -42,7 +43,7 @@ def try_query(fix: Fix, run_id: str, claims: str) -> Trial:
             run(f"CREATE TABLE {copy} AS SELECT *{before} FROM {claims}")
         else:
             run(
-                f"CREATE TABLE {copy} AS SELECT *{before} FROM {SCENARIO_CLAIMS} "
+                f"CREATE TABLE {copy} AS SELECT * EXCEPT (run_id){before} FROM {SCENARIO_CLAIMS} "
                 "WHERE run_id = :run_id",
                 run_id=run_id,
             )
@@ -71,7 +72,11 @@ def _counts(statement: str) -> list[int]:
 def _one_row_per_claim(copy: str, after: str, column: str) -> Trial:
     """One row for each claim, the first by the stated rule. Only exact copies may be left out."""
     names = [row[0] for row in store.run_statement(f"SHOW COLUMNS IN {copy}")]
-    content = ", ".join(name for name in names if name not in OURS)
+    content = ", ".join(
+        f"{RESCUED} AS _rescued_data" if name == "_rescued_data" else identifier(name)
+        for name in names
+        if name not in OURS
+    )
     place = "struct({0}.batch_date, {0}._source_file, {0}._ingested_at)"
     before, claims, left, claims_left, differing, not_first = _counts(
         f"""SELECT
@@ -86,10 +91,10 @@ def _one_row_per_claim(copy: str, after: str, column: str) -> Trial:
             WHERE {place.format("c")} < {place.format("a")})"""
     )
     if differing:
+        which = "1 claim has" if differing == 1 else f"{differing} claims have"
         return Trial(
             False,
-            f"{differing} claims have copies with different values, so a person must decide which "
-            "one is right.",
+            f"{which} copies with different values, so a person must decide which one is right.",
         )
     if not (left == claims == claims_left) or not_first:
         return Trial(False, "the query did not keep exactly one row for each claim on a copy.")
@@ -103,19 +108,31 @@ def _one_row_per_claim(copy: str, after: str, column: str) -> Trial:
 def _new_format(copy: str, after: str, column: str) -> Trial:
     """The same rows, with more values that can be read and none that changed."""
     old = f"try_cast(_before AS {TYPES[column]})"
-    before, left, changed, read, unread = _counts(
+    others = [c for c in CHECKED_TOGETHER if c != column and column in CHECKED_TOGETHER]
+    still_failing = "".join(
+        f", count_if({old} IS NULL AND {column} IS NOT NULL AND "
+        f"try_cast({other} AS {TYPES[other]}) IS NULL)"
+        for other in others
+    )
+    before, left, changed, read, unread, *failing = _counts(
         f"""SELECT
           (SELECT count(*) FROM {copy}),
           count(*),
           count_if({old} IS NOT NULL AND {column} IS DISTINCT FROM {old}),
           count_if({old} IS NULL AND {column} IS NOT NULL),
-          count_if({column} IS NULL AND trim(_before) <> '')
+          count_if({column} IS NULL AND trim(_before) <> ''){still_failing}
         FROM {after}"""
     )
     if before != left or changed or not read:
         return Trial(False, "the query changed other rows or values on a copy.")
     if unread:
-        return Trial(False, f"on a copy, {unread} values still could not be read.")
+        which = "1 value" if unread == 1 else f"{unread} values"
+        return Trial(False, f"on a copy, {which} still could not be read.")
+    if names := " and ".join(c for c, n in zip(others, failing, strict=True) if n):
+        return Trial(
+            False,
+            f"the rows would still fail the check, because {names} cannot be read either.",
+        )
     return Trial(
         True,
         f"Tried on a copy: {before} rows before and {left} after. It reads {read} values of "

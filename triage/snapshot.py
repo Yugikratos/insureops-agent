@@ -60,6 +60,8 @@ def main() -> None:
         [
             with_run(
                 spark.read.option("header", "true")
+                # Only the rows are counted. With a schema, an empty folder is no error.
+                .schema("first_column STRING")
                 .csv(f"{args.landing}/{entity}")
                 .groupBy(F.col("_metadata.file_path").alias("_source_file"))
                 .agg(F.count("*").alias("rows_in_file"))
@@ -76,17 +78,25 @@ def main() -> None:
             .select("failure_key")
         )
         found = evidence.mark_new(found, earlier)
+        batches = evidence.mark_new_batches(
+            batches,
+            spark.table(f"{args.ops}.dq_batches").where(F.col("run_id") == previous["run_id"]),
+        )
     else:
         newest = batches.agg(F.max("batch_date")).first()[0]
-        found = found.withColumn("is_new", F.col("batch_date") == F.lit(newest))
+        # A failing row whose batch date cannot be read counts as new too.
+        newest = F.coalesce(F.col("batch_date") == F.lit(newest), F.lit(True))
+        found = found.withColumn("is_new", newest)
 
+    # If a run is recorded again, our code may have been released in the meantime.
+    recorded = spark.table(f"{args.ops}.dq_runs").where(F.col("run_id") == run_id).first()
     links = evidence.record_lineage(spark, args.ops)
     run = [
         (
             run_id,
             update["timestamp"],
             previous["run_id"] if previous else None,
-            args.code_version,
+            recorded["code_version"] if recorded else args.code_version,
             previous["code_version"] if previous else None,
             False,
             links > 0,

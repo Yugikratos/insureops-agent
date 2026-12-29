@@ -46,7 +46,7 @@ CLAIMS_WARN = {
 RAW_CHECKS = {
     "policy_id_present": {"policy_id": "trim(policy_id) <> ''"},
     "loss_date_not_future": {
-        "loss_date": "try_cast(loss_date AS DATE) <= CAST(batch_date AS DATE)"
+        "loss_date": "try_cast(loss_date AS DATE) <= try_cast(batch_date AS DATE)"
     },
     "policy_exists": {"policy_id": "policy_id IS NULL OR raw_policy_found"},
     "claim_amount_not_negative": {"claim_amount": "try_cast(claim_amount AS DECIMAL(18, 2)) >= 0"},
@@ -69,7 +69,8 @@ BATCH_ROW_COUNT_RULE = "batch_row_count_normal"
 MIN_SHARE_OF_USUAL_ROWS = 0.5  # below this the check fails
 WARN_SHARE_OF_USUAL_ROWS = 0.8  # from there to below this it is only a warning
 RECENT_BATCHES = 14
-MIN_GOOD_BATCHES = 3  # with fewer, there is not enough history to judge a size
+# Chosen by Claude Code: with fewer, there is not enough history to judge a size.
+MIN_GOOD_BATCHES = 3
 
 # Generator issue -> the rule that must catch it.
 ISSUE_TO_RULE = {

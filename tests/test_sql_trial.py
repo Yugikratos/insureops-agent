@@ -5,6 +5,7 @@ tests/test_triage_evidence.py runs the same SQL for real, on a local Spark.
 
 import pytest
 import sqlglot
+import triage_rows as rows
 from sqlglot import exp
 from test_causes import ONE_CAUSE
 
@@ -27,6 +28,7 @@ def warehouse(monkeypatch):
     class Warehouse:
         counts, broken, real = None, None, True
         statements: list = []
+        new_columns: list = []
 
         def run_statement(self, statement, **values):
             self.statements.append((statement, values))
@@ -35,13 +37,14 @@ def warehouse(monkeypatch):
             if statement.startswith("SELECT"):
                 return [[str(n) for n in self.counts]]
             columns = [["claim_id"], ["policy_id"], ["batch_date"], ["_source_file"]]
+            columns += [[name] for name in self.new_columns]
             if statement.startswith("DESCRIBE"):
                 # Databricks clusters a new table by itself, and says so below its columns.
                 return [*columns, ["# Clustering Information"], ["# col_name"]]
             return columns if statement.startswith("SHOW COLUMNS") else []
 
     warehouse = Warehouse()
-    warehouse.statements = []
+    warehouse.statements, warehouse.new_columns = [], []
     monkeypatch.setattr(sql_trial.store, "run_statement", warehouse.run_statement)
     monkeypatch.setattr(sql_trial.store, "is_real_run", lambda run_id: warehouse.real)
     return warehouse
@@ -76,7 +79,18 @@ def test_copies_are_compared_by_what_the_source_sent(warehouse):
     warehouse.counts = GOOD[ONE_ROW]
     try_query(ONE_ROW, "run-1", CLAIMS)
     (check,) = [s for s, _ in warehouse.statements if s.startswith("SELECT")]
-    assert "to_json(struct(claim_id, policy_id))" in check
+    assert "to_json(struct(`claim_id`, `policy_id`))" in check
+
+
+def test_a_column_name_from_a_file_header_is_only_a_name(warehouse):
+    """A new header becomes a column of the raw table, whatever it says."""
+    warehouse.counts = GOOD[ONE_ROW]
+    warehouse.new_columns = ["run_id", "secret((SELECT 1))", "a`) FROM x --"]
+    try_query(ONE_ROW, "run-1", CLAIMS)
+    (check,) = [s for s, _ in warehouse.statements if s.startswith("SELECT")]
+    assert "`policy_id`, `run_id`, `secret((SELECT 1))`, `a``) FROM x --`))" in check
+    names = {c.name for c in sqlglot.parse_one(check, read="databricks").find_all(exp.Column)}
+    assert set(warehouse.new_columns) <= names
 
 
 def test_every_trial_has_copies_of_its_own(warehouse):
@@ -110,20 +124,35 @@ def test_a_test_incident_is_tried_on_its_own_rows(warehouse):
     try_query(ONE_ROW, "run-1", CLAIMS)
     first, values = warehouse.statements[0]
     assert "scenario_claims" in first and values == {"run_id": "run-1"}
+    # Our own label for the incident is not one of the source's columns.
+    assert "* EXCEPT (run_id)" in first
     assert not any(CLAIMS in s for s, _ in warehouse.statements)
+
+
+def test_a_fix_for_one_of_two_changed_columns_is_not_offered(warehouse):
+    """The rows would still fail the check, because it reads three columns at once."""
+    changed = rows.new_format(column_checked="assessed_amount", readable_as="decimal comma")
+    fix = propose(decide(Case(*changed)).finding)
+    warehouse.counts = [300, 300, 0, 150, 0, 0, 0]
+    assert try_query(fix, "run-1", CLAIMS).passed
+    warehouse.counts = [300, 300, 0, 150, 0, 0, 150]
+    result = try_query(fix, "run-1", CLAIMS)
+    assert not result.passed and "paid_amount cannot be read either" in result.text
 
 
 @pytest.mark.parametrize(
     ("fix", "counts", "words"),
     [
         (ONE_ROW, [300, 150, 150, 150, 2, 0], "2 claims have copies with different values"),
+        (ONE_ROW, [300, 150, 150, 150, 1, 0], "1 claim has copies with different values"),
         (ONE_ROW, [300, 150, 151, 150, 0, 0], "exactly one row"),
         (ONE_ROW, [300, 150, 149, 149, 0, 0], "exactly one row"),
         (ONE_ROW, [300, 150, 150, 150, 0, 1], "exactly one row"),
         (FORMAT, [300, 299, 0, 150, 0], "changed other rows"),
         (FORMAT, [300, 300, 1, 150, 0], "changed other rows"),
         (FORMAT, [300, 300, 0, 0, 0], "changed other rows"),
-        (FORMAT, [300, 300, 0, 149, 1], "1 values still could not be read"),
+        (FORMAT, [300, 300, 0, 149, 1], "1 value still could not be read"),
+        (FORMAT, [300, 300, 0, 148, 2], "2 values still could not be read"),
     ],
 )
 def test_counts_that_do_not_add_up_stop_the_proposal(warehouse, fix, counts, words):

@@ -20,7 +20,8 @@ from pyspark.sql import Column, DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
 import dq_rules as rules
-from agent.fixes import READERS, reader_sql
+from agent.fixes import READERS, RESCUED, reader_sql
+from agent.safe_text import identifier
 
 ROW_RULES = {**rules.CLAIMS_DROP, **rules.CLAIMS_WARN}
 DUPLICATES = "claim_not_duplicate"
@@ -49,6 +50,7 @@ FAILURES = (
     "run_id STRING, rule STRING, level STRING, checked_table STRING, failure_key STRING, "
     "is_new BOOLEAN, claim_id STRING, batch_date DATE, source_file STRING, raw_row STRING, "
     "silver_row STRING, wrong_in_raw BOOLEAN, copy_of STRING, policy_sent BOOLEAN, "
+    "strange_policy_id BOOLEAN, "
     "column_checked STRING, raw_format STRING, usual_format STRING, format_changed_on DATE, "
     "readable_as STRING"
 )
@@ -79,6 +81,9 @@ FILES = "source files"
 
 # --- Helpers
 
+# A folder can have a name that is no date. Its rows must not stop the job.
+DAY = "try_cast(batch_date AS DATE)"
+
 
 def short_path(column: str) -> Column:
     """Entity, batch folder and file name: enough to find the file, without the full path."""
@@ -97,8 +102,11 @@ def shown_row() -> Column:
 
 def content(df: DataFrame) -> Column:
     """A fingerprint of a row as the source sent it, the same for every copy of the row."""
-    columns = sorted(c for c in df.columns if c not in OURS and not c.startswith("_"))
-    return F.sha2(F.to_json(F.struct(*columns), {"ignoreNullFields": "false"}), 256)
+    names = sorted(c for c in df.columns if c not in OURS and not c.startswith("_"))
+    cells = [F.col(identifier(name)).alias(name) for name in names]
+    if "_rescued_data" in df.columns:
+        cells.append(F.expr(RESCUED).alias("_rescued_data"))
+    return F.sha2(F.to_json(F.struct(*cells), {"ignoreNullFields": "false"}), 256)
 
 
 def format_of(column: str) -> Column:
@@ -124,13 +132,19 @@ def rows_to_df(spark: SparkSession, rows: list[tuple], schema: str) -> DataFrame
 def raw_claims(claims: DataFrame, policies: DataFrame) -> DataFrame:
     """One line per claim and file as they arrived, with what the raw checks say about it."""
     valid = policies.where(rules.RAW_POLICY_VALID)
+    # We drop a policy with unreadable terms, but the source did send it.
+    arrived = policies.where("policy_id IS NOT NULL")
     known = valid.select("run_id", "policy_id", F.lit(True).alias("raw_policy_found")).distinct()
     # The same policy with its ID written differently, such as POL1 for pol-1. It tells an ID in a
     # new format from a policy that no file holds.
     plain_id = F.upper(F.regexp_replace("policy_id", "[^A-Za-z0-9]", ""))
-    sent = valid.select(
+    sent = arrived.select(
         "run_id", plain_id.alias("plain_id"), F.lit(True).alias("policy_sent")
     ).distinct()
+    # What an ID looks like without its numbers, such as POL#. A missing file can only be blamed for
+    # IDs that look like those in the files that did arrive.
+    kind = F.regexp_replace(plain_id, "[0-9]+", "#")
+    kinds = arrived.select("run_id", kind.alias("kind"), F.lit(True).alias("kind_known")).distinct()
     results = [
         F.struct(
             F.lit(rule).alias("rule"),
@@ -146,24 +160,36 @@ def raw_claims(claims: DataFrame, policies: DataFrame) -> DataFrame:
     return (
         claims.withColumn("content", content(claims))
         .withColumn("plain_id", plain_id)
+        .withColumn("kind", kind)
         .join(known, ["run_id", "policy_id"], "left")
         .join(sent, ["run_id", "plain_id"], "left")
+        .join(F.broadcast(kinds), ["run_id", "kind"], "left")
+        .withColumn("strange_policy_id", F.expr("kind IS NOT NULL AND kind_known IS NULL"))
         .fillna(False, ["raw_policy_found", "policy_sent"])
         .withColumn("checks", F.array(*results))
         .withColumn("raw_row", shown_row())
         .withColumn("files_with_row", F.size(F.collect_set("_source_file").over(row)))
-        .withColumn("first_file", F.min(F.struct("batch_date", "_source_file")).over(claim))
+        .withColumn("first_file", F.min(F.struct(F.expr(DAY), "_source_file")).over(claim))
         .groupBy("run_id", "claim_id", "batch_date", "_source_file")
         .agg(
             F.count("*").alias("raw_copies"),
             (F.count("*") / F.countDistinct("load_run_id")).alias("copies_per_load"),
             F.max("files_with_row").alias("files_with_row"),
             F.first(F.col("first_file._source_file")).alias("first_file"),
-            # The same row is taken every time, if a file holds a claim more than once.
-            F.min_by("raw_row", "content").alias("raw_row"),
-            F.min_by("checks", "content").alias("checks"),
-            F.min_by("policy_sent", "content").alias("policy_sent"),
-            *[F.min_by(c, "content").alias(f"raw_{c}") for c in READERS],
+            F.min_by("checks", "content").alias("first_checks"),
+            # A file can hold a claim more than once, with other values each time.
+            F.sort_array(
+                F.collect_list(
+                    F.struct(
+                        "content",
+                        "raw_row",
+                        "checks",
+                        "policy_sent",
+                        "strange_policy_id",
+                        *[F.col(c).alias(f"raw_{c}") for c in READERS],
+                    )
+                )
+            ).alias("raw_rows"),
         )
     )
 
@@ -178,6 +204,17 @@ CASE
     'the same file, loaded by another run'
   ELSE 'nothing in the raw layer'
 END
+"""
+
+
+FAILS = "exists(r.checks, c -> c.rule = rule AND c.wrong)"
+# Our copies of a claim carry no mark of the raw row they came from. So the n-th failing copy is
+# compared with the n-th raw row, starting with those that fail the same rule.
+OWN_ROW = f"""
+coalesce(
+  get(concat(filter(raw_rows, r -> {FAILS}), filter(raw_rows, r -> NOT {FAILS})), copy - 1),
+  get(raw_rows, 0)
+)
 """
 
 
@@ -196,11 +233,11 @@ def row_failures(silver: DataFrame, claims: DataFrame, policies: DataFrame) -> D
     )
     raw = raw_claims(claims, policies)
     # The files are known even if a row cannot be found in the raw layer any more.
-    days = claims.select(
-        "run_id", "_source_file", F.to_date("batch_date").alias("batch_date")
-    ).distinct()
+    days = claims.select("run_id", "_source_file", F.expr(DAY).alias("batch_date")).distinct()
     found = (
         failed.join(raw.drop("batch_date"), ["run_id", "claim_id", "_source_file"], "left")
+        .withColumn("own_row", F.expr(OWN_ROW))
+        .select("*", "own_row.*")
         .join(days, ["run_id", "_source_file"], "left")
         # A rule on several columns failed because of the first one that is wrong in the raw row.
         .withColumn("own", F.expr("filter(checks, c -> c.rule = rule)"))
@@ -212,7 +249,12 @@ def row_failures(silver: DataFrame, claims: DataFrame, policies: DataFrame) -> D
                 F.col("rule") == DUPLICATES, F.col("copy_of") != "nothing in the raw layer"
             ).otherwise(F.col("check.wrong")),
         )
-        .withColumn("policy_sent", F.when(F.col("rule") == "policy_exists", F.col("policy_sent")))
+        .withColumns(
+            {
+                c: F.when(F.col("rule") == "policy_exists", F.col(c))
+                for c in ("policy_sent", "strange_policy_id")
+            }
+        )
         .withColumn("column_checked", F.col("check.column_checked"))
         .withColumn("raw_format", F.col("check.raw_format"))
     )
@@ -232,6 +274,7 @@ def row_failures(silver: DataFrame, claims: DataFrame, policies: DataFrame) -> D
         "wrong_in_raw",
         "copy_of",
         "policy_sent",
+        "strange_policy_id",
         "column_checked",
         "raw_format",
         "usual_format",
@@ -244,13 +287,13 @@ def with_changes(found: DataFrame, raw: DataFrame) -> DataFrame:
     """Add since when the source writes the column differently, and how it can be read."""
     key = ["run_id", "rule", "column_checked"]
     counted = (
-        raw.select("run_id", F.to_date("batch_date").alias("day"), F.explode("checks").alias("c"))
+        raw.select("run_id", F.expr(DAY).alias("day"), F.explode("first_checks").alias("c"))
         .select("run_id", "day", "c.*")
         .groupBy(*key, "day", "raw_format")
         .agg(F.count("*").alias("rows"), F.count_if("wrong").alias("wrong"))
     )
     columns = defaultdict(dict)
-    for r in counted.collect():
+    for r in counted.where("day IS NOT NULL").collect():
         columns[(r["run_id"], r["rule"], r["column_checked"])][(r["day"], r["raw_format"])] = (
             column_changes.Count(r["rows"], r["wrong"])
         )
@@ -339,7 +382,9 @@ def shared_rows(rows: DataFrame) -> DataFrame:
 
 
 def profile(bronze: dict[str, DataFrame], file_rows: DataFrame) -> DataFrame:
-    """One row per source file, plus one for each batch whose file never arrived.
+    """One row per source file, plus one for each batch whose file never arrived. Every source sends
+    a file every day, so a day without any file counts too. A longer gap than the batches we compare
+    is not filled: then a folder probably has a wrong date.
 
     ``file_rows`` counts the rows in the files themselves (run_id, entity, _source_file,
     rows_in_file). A loaded file that is no longer there cannot be counted, so the rows that one
@@ -354,7 +399,7 @@ def profile(bronze: dict[str, DataFrame], file_rows: DataFrame) -> DataFrame:
             df.select(
                 "run_id",
                 F.lit(entity).alias("entity"),
-                F.to_date("batch_date").alias("batch_date"),
+                F.expr(DAY).alias("batch_date"),
                 named,
                 "load_run_id",
                 F.min("load_run_id")
@@ -384,6 +429,7 @@ def profile(bronze: dict[str, DataFrame], file_rows: DataFrame) -> DataFrame:
         "entity",
         F.col("_source_file").alias("other_file"),
         F.col("rows_in_file").alias("other_rows"),
+        F.col("batch_date").alias("other_date"),
     )
     files = (
         files.join(shared_rows(loaded.where("load_run_id = one")), file, "left")
@@ -392,15 +438,23 @@ def profile(bronze: dict[str, DataFrame], file_rows: DataFrame) -> DataFrame:
         .withColumn(
             "own_rows",
             F.expr(
-                "if(other_file < _source_file AND rows_in_both = rows_in_file "
-                "AND other_rows = rows_in_file, 0, rows_in_file)"
+                "if(other_date IS NOT NULL AND other_file < _source_file "
+                "AND rows_in_both = rows_in_file AND other_rows = rows_in_file, 0, rows_in_file)"
             ),
         )
     )
-    expected = (
-        loaded.select("run_id", "batch_date")
+    following = F.lead("batch_date").over(Window.partitionBy("run_id").orderBy("batch_date"))
+    days = (
+        loaded.where("batch_date IS NOT NULL")
+        .select("run_id", "batch_date")
         .distinct()
-        .crossJoin(loaded.select("entity").distinct())
+        .withColumn("gap", F.datediff(following, "batch_date"))
+        .withColumn("last", F.when(F.col("gap") <= rules.RECENT_BATCHES, F.col("gap") - 1))
+        .withColumn("last", F.expr("date_add(batch_date, coalesce(last, 0))"))
+        .select("run_id", F.sequence("batch_date", "last").alias("days"))
+    )
+    expected = days.select("run_id", F.explode("days").alias("batch_date")).crossJoin(
+        loaded.select("entity").distinct()
     )
     complete = expected.join(files, ["run_id", "entity", "batch_date"], "left").fillna(
         0, ["rows_loaded", "times_loaded", "rows_in_file", "own_rows"]
@@ -464,6 +518,19 @@ def mark_new(found: DataFrame, earlier: DataFrame) -> DataFrame:
         found.join(known, ["run_id", "failure_key"], "left")
         .withColumn("is_new", F.col("known").isNull())
         .drop("known")
+    )
+
+
+def mark_new_batches(batches: DataFrame, earlier: DataFrame) -> DataFrame:
+    """Mark the files that the previous run did not have. ``earlier`` is its profile."""
+    key = ["entity", "batch_date", "file"]
+    named = F.coalesce("source_file", F.lit("")).alias("file")
+    known = earlier.select("entity", "batch_date", named).distinct()
+    return (
+        batches.withColumn("file", named)
+        .join(known.withColumn("known", F.lit(True)), key, "left")
+        .withColumn("is_new_batch", F.col("known").isNull())
+        .drop("known", "file")
     )
 
 

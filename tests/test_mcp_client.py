@@ -1,11 +1,14 @@
 import asyncio
 import json
+import traceback
 from types import SimpleNamespace
 
 import pytest
 
 from agent import mcp_client
 from agent.mcp_client import ToolError, call_tool, dataops_profile, parse_result
+from agent.settings import WrongIdentity, profile_client
+from tools import run_readonly_sql
 
 ROWS = [
     {"rule": "policy_exists", "new_rows": 66, "code_released_since_last_run": False},
@@ -55,7 +58,8 @@ def test_no_rows(reply):
     ("reply", "message"),
     [
         (result("PERMISSION_DENIED: no", isError=True), "PERMISSION_DENIED"),
-        (result(json.dumps({"error": "boom"})), "boom"),
+        (result(json.dumps({"error": "[DIVIDE_BY_ZERO] 1/0"})), "DIVIDE_BY_ZERO"),
+        (result("something new", isError=True), "no error code"),
         (result(json.dumps({"columns": COLUMNS, "rows": [], "truncated": True})), "only part"),
         (result("Something went wrong, sorry"), "not a table"),
         (result("42"), "not a table"),
@@ -67,6 +71,15 @@ def test_no_rows(reply):
 def test_anything_else_is_a_clear_error(reply, message):
     with pytest.raises(ToolError, match=message):
         parse_result(reply)
+
+
+@pytest.mark.parametrize("error", [True, False])
+@pytest.mark.parametrize("as_json", [str, lambda t: json.dumps({"error": t}), json.dumps])
+def test_an_error_never_repeats_what_the_server_wrote(error, as_json):
+    """The message can hold the workspace address, and it ends up in answers and result files."""
+    with pytest.raises(ToolError) as caught:
+        parse_result(result(as_json("No access for x on https://workspace.example"), isError=error))
+    assert "workspace.example" not in str(caught.value)
 
 
 def test_text_that_looks_like_a_number_or_boolean_stays_text():
@@ -96,6 +109,29 @@ def test_only_the_dataops_tools_can_be_called(monkeypatch, name):
 def test_profile_comes_from_the_environment():
     assert dataops_profile({}) == "insureops-dataops"
     assert dataops_profile({"DATABRICKS_DATAOPS_PROFILE": "other"}) == "other"
+
+
+def test_a_setting_that_swaps_the_identity_is_named(monkeypatch):
+    monkeypatch.setenv("DATABRICKS_HOST", "https://other.example.com")
+    mcp_client._client.cache_clear()
+    with pytest.raises(ToolError, match="Unset DATABRICKS_HOST") as caught:
+        call_tool("get_dq_failures", run_id="run-1")
+    assert "example.com" not in str(caught.value)
+
+
+def test_the_agents_use_their_restricted_identities_only(monkeypatch):
+    """Other settings can swap the identity as well, so Databricks is asked who is calling."""
+    who = SimpleNamespace(me=lambda: SimpleNamespace(display_name="A person"))
+    client = SimpleNamespace(current_user=who)
+    monkeypatch.setattr("databricks.sdk.WorkspaceClient", lambda profile: client)
+    for module in (mcp_client, run_readonly_sql):
+        module._client.cache_clear()
+    with pytest.raises(ToolError, match="does not sign in as insureops-dataops"):
+        call_tool("get_dq_failures", run_id="run-1")
+    with pytest.raises(WrongIdentity, match="does not sign in as insureops-readonly"):
+        run_readonly_sql._client()
+    who.me = lambda: SimpleNamespace(display_name="insureops-dataops")
+    assert profile_client("insureops-dataops", {}, identity="insureops-dataops") is client
 
 
 class FlakyServer:
@@ -142,13 +178,14 @@ def test_a_server_that_stays_away_is_a_tool_error_without_its_address(monkeypatc
     monkeypatch.setattr(mcp_client, "_client", lambda: server)
     with pytest.raises(mcp_client.ToolError, match="ConnectionError") as caught:
         mcp_client.call_tool("trace_lineage", table_name="a.b.c")
-    assert "workspace.example" not in str(caught.value)
+    shown = "".join(traceback.format_exception(caught.value))
+    assert "ToolError" in shown and "workspace.example" not in shown
 
 
 def test_an_error_from_the_tool_itself_is_not_repeated(monkeypatch):
-    server = FlakyServer(reply("division by zero", error=True))
+    server = FlakyServer(reply("[DIVIDE_BY_ZERO] division by zero", error=True))
     monkeypatch.setattr(mcp_client, "_client", lambda: server)
-    with pytest.raises(mcp_client.ToolError, match="division"):
+    with pytest.raises(mcp_client.ToolError, match="DIVIDE_BY_ZERO"):
         mcp_client.call_tool("get_dq_failures", run_id="run-1")
     assert server.calls == 1
 

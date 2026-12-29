@@ -1,10 +1,15 @@
 import pytest
+import triage_rows as rows
 
+from agent.causes import Case, decide
+from agent.safe_text import quoted
 from triage_scorers import (
+    NO_ANSWER,
     NOT_ENOUGH,
     TOOL_UNAVAILABLE,
     TRIAGE_METRICS,
     claim_is_valid,
+    known_sentence,
     score_triage,
 )
 
@@ -147,3 +152,93 @@ def test_a_tool_that_did_not_answer_is_neither_right_nor_wrong(case):
     """It says nothing about the agent, so it must not pass as a correct refusal either."""
     scores, reasons = score_triage(case, refusal(root_cause=TOOL_UNAVAILABLE), EVIDENCE)
     assert scores == dict.fromkeys(TRIAGE_METRICS) and list(reasons) == [TOOL_UNAVAILABLE]
+
+
+ONE_FILE = "claims/batch_date=2026-11-07/claims.csv"
+COUNTED = {"source_file": ONE_FILE, "rows_in_file": 19, "usual_rows": 150.0}
+ARRIVED = {"entity": "policies", "batch_date": "2026-11-07", "size_status": "ok"}
+SAME_ID = {
+    "claim_id": "CLM-1",
+    "raw_row": '{"policy_id": "POL-1"}',
+    "silver_row": '{"policy_id": "POL-2"}',
+}
+
+
+@pytest.mark.parametrize(
+    ("text", "row", "right"),
+    [
+        (f"`{ONE_FILE}` has 19 rows, and 150 are usual", COUNTED, True),
+        (f"`{ONE_FILE}` has 150 rows, and 19 are usual", COUNTED, False),
+        ("No policies file with new rows came for 2026-11-07", ARRIVED, False),
+        (
+            "No policies file with new rows came for 2026-11-07",
+            ARRIVED | {"size_status": "missing"},
+            True,
+        ),
+        ("`CLM-1` has the policy ID `POL-1` in the raw and in the silver layer", SAME_ID, False),
+        (
+            "`CLM-1` has the policy ID `POL-1` in the raw and in the silver layer",
+            SAME_ID | {"silver_row": SAME_ID["raw_row"]},
+            True,
+        ),
+        ("The failing claims cannot be found in the raw layer", {"source_file": "x"}, False),
+    ],
+)
+def test_a_known_sentence_must_be_true_and_not_only_use_real_figures(text, row, right):
+    evidence = {"E1": EVIDENCE[0] | {"result": [row]}}
+    assert (claim_is_valid(claim(text), evidence) == "") is right
+
+
+def test_no_batch_counts_is_only_true_for_an_empty_result():
+    said = claim("No batch counts are available for this run")
+    assert "says this" in claim_is_valid(said, {"E1": EVIDENCE[0]})
+    assert claim_is_valid(said, {"E1": EVIDENCE[0] | {"result": []}}) == ""
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        rows.late(),
+        rows.sent_twice(),
+        rows.loaded_twice(),
+        rows.new_format(),
+        rows.new_format(rows_like_this=77),
+        rows.new_format(raw_format="empty"),
+        rows.new_format(raw_format="N-N-N"),
+        rows.released(),
+    ],
+)
+def test_the_scorer_knows_the_sentences_of_the_agent(evidence):
+    """Otherwise it would only look at the details of a new sentence."""
+    decision = decide(Case(*evidence))
+    assert decision.finding and all(known_sentence(f.text) for f in decision.finding.facts)
+
+
+@pytest.mark.parametrize("case", [CASE, MUST_REFUSE])
+def test_a_crash_of_the_agent_is_a_wrong_answer(case):
+    scores, _ = score_triage(case, refusal(root_cause=NO_ANSWER), [])
+    assert scores["correct_refusal"] == 0 and scores["evidence_validity"] is None
+    assert scores["root_cause_accuracy"] == (0 if case is CASE else None)
+
+
+def test_a_refusal_about_the_wrong_check_is_shown_in_the_record():
+    scores, reasons = score_triage(MUST_REFUSE, refusal(failed_rule="policy_exists"), EVIDENCE)
+    assert scores["correct_refusal"] == 1
+    assert reasons["failed_rule"] == "looked at policy_exists, expected claim_not_duplicate"
+
+
+@pytest.mark.parametrize(
+    "value", ["N`N", "a\nb", "N\u200bN", "a\u00a0b", "x" * 230, "cafe\u0301.csv", "N N"]
+)
+def test_a_value_is_recognised_in_the_way_the_agent_shows_it(value):
+    row = {"batch_date": "2026-11-07", "column_checked": "loss_date", "raw_format": value}
+    row |= {"source_file": ONE_FILE, "new_rows": 9, "rows_like_this": 9, "usual_format": "N-N-N"}
+    text = (
+        f"9 of the 9 new failing rows in `{ONE_FILE}` have loss_date written like {quoted(value)} "
+        "in the raw file, not `N-N-N` as before"
+    )
+    evidence = {"E1": EVIDENCE[0] | {"result": [row]}}
+    assert claim_is_valid(claim(text), evidence) == ""
+    named = f"{quoted(value)} has 9 rows, and 20 are usual"
+    row = {"source_file": value, "rows_in_file": 9, "usual_rows": 20.0}
+    assert claim_is_valid(claim(named), {"E1": EVIDENCE[0] | {"result": [row]}}) == ""

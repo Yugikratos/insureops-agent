@@ -7,9 +7,13 @@ that decision is made here and never by the model.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from statistics import median
+
+from agent.safe_text import listing, quoted
 
 # The owner's limit: fewer new failing rows are too few to show a pattern.
 MIN_BAD_ROWS = 5
@@ -87,6 +91,8 @@ class Case:
     batches: list[dict]
     # From compare_with_raw: one line per file with new failures, and one for all of them.
     compared: list[dict] = field(default_factory=list)
+    # From sample_bad_rows: some of the failing rows, in the raw and in the silver layer.
+    sample: list[dict] = field(default_factory=list)
 
     @property
     def rule(self) -> str:
@@ -147,6 +153,10 @@ class Case:
         return found, rows
 
 
+# What get_dq_failures says instead of a run ID.
+NO_EARLIER_RUN = "no earlier run"
+
+
 def number(row: dict, column: str) -> int:
     return int(row.get(column) or 0)
 
@@ -190,11 +200,14 @@ def file_sent_twice(case: Case) -> Finding | None:
             # Either of the two files can be the one that the other holds in full.
             if held_in_full(f):
                 facts.append(Fact(same_rows(f), "compare_with_raw"))
-            elif held_in_full(other := by_name.get(f["same_rows_in"], {})):
+            elif held_in_full(other := by_name.get(f["same_rows_in"], {})) and (
+                f["rows_in_both"] == other["rows_in_file"]
+            ):
                 facts.append(Fact(same_rows(other), "profile_batches"))
             else:
                 continue
-            copies.append(f)
+            size = by_name.get(f["source_file"], {}).get("size_status")
+            copies.append(f | {"entity": "claims", "size_status": size})
         table = "bronze.claims"
         rows = sum(number(f, "copies_from_another_file") for f in copies)
     else:
@@ -212,7 +225,8 @@ def file_sent_twice(case: Case) -> Finding | None:
 
 def same_rows(row: dict) -> str:
     return (
-        f"All {row['rows_in_both']} rows of {row['source_file']} are also in {row['same_rows_in']}"
+        f"All {row['rows_in_both']} rows of {quoted(row['source_file'])} are also in "
+        f"{quoted(row['same_rows_in'])}"
     )
 
 
@@ -229,7 +243,8 @@ def load_repeated(case: Case) -> Finding | None:
     for f in files[:MAX_FILES_NAMED]:
         facts.append(
             Fact(
-                f"{f['source_file']} was loaded {f['times_loaded']} times, by {f['load_run_ids']}",
+                f"{quoted(f['source_file'])} was loaded {f['times_loaded']} times, by "
+                f"{f['load_run_ids']}",
                 "compare_with_raw",
             )
         )
@@ -237,7 +252,7 @@ def load_repeated(case: Case) -> Finding | None:
     facts.append(
         Fact(
             f"{first['copies_from_another_load']} of the {first['new_rows']} new failing rows in "
-            f"{first['source_file']} are copies from another load of the same file",
+            f"{quoted(first['source_file'])} are copies from another load of the same file",
             "compare_with_raw",
         )
     )
@@ -252,15 +267,23 @@ def source_format_changed(case: Case) -> Finding | None:
         return None
     facts = []
     for f in files[:MAX_FILES_NAMED]:
-        some = f"{f['changed_rows']} of the {f['new_rows']} new failing rows in {f['source_file']}"
+        rest = f"of the {f['new_rows']} new failing rows in {quoted(f['source_file'])}"
+        some = f"{f['rows_like_this']} {rest}"
         column, now, usual = f["column_checked"], f["raw_format"], f["usual_format"]
         if now == "empty":
-            text = f"{some} have no {column} in the raw file. It is usually written like {usual}"
+            text = f"{some} have no {column} in the raw file. It is usually like {quoted(usual)}"
         elif now == usual:
             text = f"{some} already have a wrong {column} in the raw file, written as usual"
         else:
-            text = f"{some} have {column} written like {now} in the raw file, not {usual} as before"
+            text = (
+                f"{some} have {column} written like {quoted(now)} in the raw file, not "
+                f"{quoted(usual)} as before"
+            )
         facts.append(Fact(text, "compare_with_raw"))
+        if number(f, "rows_like_this") < f["changed_rows"]:
+            # Several columns or formats changed, and the line above is about the most common one.
+            text = f"{f['changed_rows']} {rest} have a value that the source sends differently now"
+            facts.append(Fact(text, "compare_with_raw"))
     first = files[0]
     facts.append(
         Fact(
@@ -278,9 +301,11 @@ def incomplete_file(case: Case) -> Finding | None:
     batches, rows = case.suspects(TOO_LOW)
     if not batches:
         return None
+    # An old file sent along with a short one shares its batch, but it is not the short one.
+    batches = [b for b in batches if not held_in_full(b)] or batches
     facts = [
         Fact(
-            f"{b['source_file']} has {b['rows_in_file']} rows, and "
+            f"{quoted(b['source_file'])} has {b['rows_in_file']} rows, and "
             f"{b['usual_rows']:.12g} are usual",
             "profile_batches",
         )
@@ -311,7 +336,28 @@ def own_code_change(case: Case) -> Finding | None:
             "compare_with_raw",
         ),
     )
-    return Finding(Cause.OWN_CODE_CHANGE, "silver.claims", rows, facts)
+    lost = lost_policy(case)
+    table = "silver.policies" if lost else "silver.claims"
+    return Finding(Cause.OWN_CODE_CHANGE, table, rows, (*facts, *lost))
+
+
+def lost_policy(case: Case) -> tuple[Fact, ...]:
+    """For claims whose policy is in the raw layer, and that still have its right ID in silver.
+
+    Then nothing is wrong with the claims, and our own table of policies has lost some.
+    """
+    if case.rule not in RULE_NEEDS:
+        return ()
+    checked = [r for r in case.sample if r["is_new"] and r.get("raw_is_wrong") is False]
+    ids = [
+        (r["claim_id"], *(json.loads(r[c])["policy_id"] for c in ("raw_row", "silver_row")))
+        for r in checked
+    ]
+    if not ids or any(raw != ours for _, raw, ours in ids):
+        return ()
+    claim, policy, _ = ids[0]
+    text = f"{quoted(claim)} has the policy ID {quoted(policy)} in the raw and in the silver layer"
+    return (Fact(text, "sample_bad_rows"),)
 
 
 def missing_policies(case: Case) -> list[Fact]:
@@ -376,24 +422,33 @@ def why_none(case: Case) -> str:
             )
         return reason
     if number(case.total, "right_in_raw") >= MIN_BAD_ROWS:
+        if case.failures[0].get("compared_with") == NO_EARLIER_RUN:
+            why = "there is no earlier run to say whether our code changed"
+        else:
+            why = "our code was not released since the last run"
+        return f"{reason} The raw rows are right and ours are wrong, but {why}."
+    if (strange := number(case.total, "strange_policy_ids")) >= MIN_BAD_ROWS:
         return (
-            f"{reason} The raw rows are right and ours are wrong, but our code was not released "
-            "since the last run."
+            f"{reason} {strange} of the new failing rows have a policy ID unlike any in the "
+            "policies files."
         )
     entity = RULE_NEEDS.get(case.rule)
     last = str(case.failures[0].get("last_new_batch"))
-    for b in case.batches:
-        if b["entity"] == entity and str(b["batch_date"]) <= last:
-            if b["size_status"] == LOW:
-                return (
-                    f"{reason} The {entity} file of {b['batch_date']} is smaller than usual, but "
-                    "not small enough to call it incomplete."
-                )
-            if b["size_status"] == NO_HISTORY and str(b["batch_date"]) == last:
-                return (
-                    f"{reason} There is not enough history to say whether the {entity} file of "
-                    f"{b['batch_date']} is complete."
-                )
+    files = [b for b in case.batches if b["entity"] == entity and str(b["batch_date"]) <= last]
+    if low := [str(b["batch_date"]) for b in files if b["size_status"] == LOW]:
+        return (
+            f"{reason} The {entity} file of {listing(low)} is smaller than usual, but not small "
+            "enough to call it incomplete."
+        )
+    # The first files never have enough history. Only one that looks short is worth naming.
+    unknown = [b for b in files if b["size_status"] == NO_HISTORY]
+    middle = median([number(b, "rows_in_file") for b in files] or [0])
+    short = [b for b in unknown if number(b, "rows_in_file") < middle / 2]
+    if doubtful := short or [b for b in unknown if str(b["batch_date"]) == last]:
+        return (
+            f"{reason} There is not enough history to say whether the {entity} file of "
+            f"{listing(sorted(str(b['batch_date']) for b in doubtful))} is complete."
+        )
     return reason
 
 

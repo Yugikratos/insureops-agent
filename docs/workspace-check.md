@@ -88,6 +88,6 @@ minutes ever held more than 20, and calls became fast again about 11 minutes aft
 needs five calls, so three in a row are no problem. The eval runner makes many more, so it sends at most 18
 in 11 minutes.
 
-The client sends one call at a time, waits longer than the server does, and never repeats a call that it gave
-up on. If a tool stays unreachable, the agent reports it as unavailable, which is not the same as too little
+The client sends one call at a time, waits longer than the server does, and does not repeat a call that it gave
+up on. Only the eval runner does, up to five times, after pauses of 30 seconds to 4 minutes. If a tool stays unreachable, the agent reports it as unavailable, which is not the same as too little
 evidence.

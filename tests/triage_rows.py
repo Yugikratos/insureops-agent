@@ -1,5 +1,7 @@
 """Rows as the DataOps tools return them, for tests of the checks and of the agent."""
 
+import json
+
 PREFIX = "workspace.dev_insureops_"
 TODAY, YESTERDAY = "2026-11-07", "2026-11-06"
 
@@ -70,6 +72,7 @@ def compared(file=None, day=TODAY, new=150, **changes):
         "copies_from_another_file": 0,
         "copies_from_another_load": 0,
         "policy_not_sent": 0,
+        "strange_policy_ids": 0,
         "times_loaded": 1,
         "load_run_ids": "run-7",
         "same_rows_in": None,
@@ -78,6 +81,7 @@ def compared(file=None, day=TODAY, new=150, **changes):
         "raw_format": None,
         "usual_format": None,
         "changed_rows": 0,
+        "rows_like_this": 0,
         "format_changed_on": None,
         "readable_as": None,
     }
@@ -86,9 +90,10 @@ def compared(file=None, day=TODAY, new=150, **changes):
 
 def with_total(*files):
     """Add the line for all files that the tool puts first."""
-    counts = [k for k, v in compared().items() if isinstance(v, int) and k != "times_loaded"]
+    per_file = ("times_loaded", "rows_in_file", "rows_like_this")
+    counts = [k for k, v in compared().items() if isinstance(v, int) and k not in per_file]
     total = dict.fromkeys(compared()) | {k: sum(f[k] for f in files) for k in counts}
-    return [total | {"source_file": "all files", "rows_in_file": None}, *files]
+    return [total | {"source_file": "all files"}, *files]
 
 
 # One set of rows for each cause: the failures, the batches and the comparison with the raw layer.
@@ -120,6 +125,7 @@ def new_format(**changes):
         "raw_format": "N/N/N",
         "usual_format": "N-N-N",
         "changed_rows": 150,
+        "rows_like_this": 150,
         "format_changed_on": TODAY,
         "readable_as": "dd/MM/yyyy",
     }
@@ -132,6 +138,14 @@ def new_format(**changes):
 
 def short(source="claims", rows=19, usual=150.0):
     return [batch_failure(source)], [batch(source, rows=rows, usual=usual, status="too low")], []
+
+
+def sampled(raw_id, silver_id, **changes):
+    """A failing row from sample_bad_rows, with its policy ID in the raw and the silver layer."""
+    ids = {"raw_row": raw_id, "silver_row": silver_id}
+    row = {k: json.dumps({"claim_id": "CLM-1", "policy_id": v}) for k, v in ids.items()}
+    row |= {"claim_id": "CLM-1", "batch_date": TODAY, "source_file": path(), "is_new": True}
+    return row | {"raw_is_wrong": False, "copy_of": None, "column_checked": "policy_id"} | changes
 
 
 def released():

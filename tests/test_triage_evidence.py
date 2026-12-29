@@ -22,6 +22,7 @@ import evidence  # noqa: E402
 import lab  # noqa: E402
 from pyspark.errors import PySparkException  # noqa: E402
 from pyspark.sql import SparkSession  # noqa: E402
+from pyspark.sql import functions as F  # noqa: E402
 
 from agent import sql_trial  # noqa: E402
 from agent.agents import dataops  # noqa: E402
@@ -139,10 +140,34 @@ MORE = {
         "more than one cause",
     ),
     "nothing new": ([], None, "", ""),
+    "two amounts changed": (
+        [written("assessed_amount", "1234,56"), written("paid_amount", "1234,56")],
+        Cause.SOURCE_FORMAT_CHANGED,
+        "bronze.claims",
+        "Manual fix needed",
+    ),
+    # A file cannot be blamed for policy IDs that look like none of its own.
+    "IDs of another kind": (
+        [event("bad_rows", fault="unknown_policy", count=60)],
+        REFUSED,
+        "",
+        "60 of the new failing rows have a policy ID unlike any in the policies files",
+    ),
+    # Some repeated rows change in only one of their two copies.
+    "one of two copies changed": (
+        [
+            event("bad_rows", fault="repeated_row", count=40),
+            written("loss_date", "31/12/2026", share=0.5),
+        ],
+        Cause.SOURCE_FORMAT_CHANGED,
+        "bronze.claims",
+        "",
+    ),
 }
 SETTINGS = {
     "short history": {"days": 3},
     "bug that doubles rows": {"released": True},
+    "one of two copies changed": {"released": True},
 }
 
 
@@ -355,6 +380,38 @@ def test_a_query_that_loses_or_keeps_the_wrong_rows_is_stopped(local, more, name
     assert not found.passed and words in found.text
 
 
+@pytest.mark.parametrize(("second", "same"), [("100.00", True), ("9000.00", False)])
+def test_values_that_did_not_fit_the_table_are_compared_too(
+    local, spark, monkeypatch, second, same
+):
+    """Auto Loader keeps them in _rescued_data, for example if a header has other capitals. It adds
+    the path of the file, which is always different."""
+
+    def row(name, amount):
+        rescued = json.dumps({"Paid.Amount": amount, "_file_path": f"dbfs:/x/{name}"})
+        return ("C1", None, rescued, "2026-11-07", name)
+
+    schema = "claim_id STRING, `paid.amount` STRING, _rescued_data STRING, batch_date STRING, "
+    claims = spark.createDataFrame(
+        [row("a.csv", "100.00"), row("b.csv", second)], f"{schema}_source_file STRING"
+    ).withColumn("_ingested_at", F.current_timestamp())
+    assert (claims.select(evidence.content(claims)).distinct().count() == 1) is same
+
+    claims.createOrReplaceTempView("raw_claims_with_rescued_values")
+    monkeypatch.setattr(sql_trial.store, "is_real_run", lambda run_id: True)
+    found = sql_trial.try_query(
+        Fix("", one_row_per_claim), "run-1", "raw_claims_with_rescued_values"
+    )
+    assert found.passed is same
+    assert ("exact copies" if same else "copies with different values") in found.text
+
+
+def test_two_changed_columns_of_one_check_are_a_manual_fix(local, more):
+    report = answer(more["two amounts changed"])
+    assert report.root_cause == Cause.SOURCE_FORMAT_CHANGED and report.proposed_sql == ""
+    assert "paid_amount cannot be read either" in report.fix
+
+
 @pytest.mark.parametrize(
     ("column", "layout", "text"),
     [
@@ -411,6 +468,108 @@ def test_a_loaded_file_that_is_no_longer_there_is_not_called_missing(spark):
     file = profile_of_one_file(spark, ["run-a", "run-b"], {"/another/file.csv": 9})
     assert (file["rows_in_file"], file["rows_loaded"], file["times_loaded"]) == (3, 6, 2)
     assert file["size_status"] == "not enough history"
+
+
+def batches_of(spark, days, entities=("claims", "policies")):
+    """The profile of one file with four rows for each of these days and sources."""
+    bronze = {
+        entity: spark.createDataFrame(
+            [
+                ("run-1", d, f"/x/{entity}/batch_date={d}/f.csv", "a", f"{d}-{n}")
+                for d in days
+                for n in range(4)
+            ],
+            "run_id STRING, batch_date STRING, _source_file STRING, load_run_id STRING, id STRING",
+        )
+        for entity in entities
+    }
+    none = spark.createDataFrame(
+        [], "run_id STRING, entity STRING, _source_file STRING, rows_in_file BIGINT"
+    )
+    return evidence.profile(bronze, none)
+
+
+def test_a_day_on_which_nothing_came_is_reported(spark):
+    found = batches_of(spark, ["2026-11-01", "2026-11-03"]).where("size_status = 'missing'")
+    assert sorted((r["entity"], str(r["batch_date"])) for r in found.collect()) == [
+        ("claims", "2026-11-02"),
+        ("policies", "2026-11-02"),
+    ]
+
+
+def test_a_batch_date_that_cannot_be_read_does_not_stop_the_job(spark):
+    found = batches_of(spark, ["2026-11-01", "20261105x", "2026-11-02"]).collect()
+    assert {str(r["batch_date"]) for r in found} == {"2026-11-01", "2026-11-02"}
+
+
+def test_a_folder_with_a_wrong_year_does_not_fill_the_time_until_then(spark):
+    found = batches_of(spark, ["2026-11-01", "2026-11-03", "2062-11-03"], ["claims"]).collect()
+    days = ["2026-11-01", "2026-11-02", "2026-11-03", "2062-11-03"]
+    assert sorted(str(r["batch_date"]) for r in found) == days
+
+
+def same_file_in(spark, *folders):
+    """The same four claims in each of these folders."""
+    rows = [
+        ("r", d, f"/x/claims/batch_date={d}/f.csv", "a", f"C{n}") for d in folders for n in range(4)
+    ]
+    return spark.createDataFrame(
+        rows,
+        "run_id STRING, batch_date STRING, _source_file STRING, load_run_id STRING, id STRING",
+    )
+
+
+def test_a_good_file_is_not_missing_because_of_a_copy_in_an_unreadable_folder(spark):
+    none = spark.createDataFrame(
+        [], "run_id STRING, entity STRING, _source_file STRING, rows_in_file BIGINT"
+    )
+    claims = same_file_in(spark, "07-11-2026x", "2026-11-07")
+    (file,) = evidence.profile({"claims": claims}, none).collect()
+    assert file["size_status"] == "not enough history"
+
+
+def test_the_first_file_of_a_claim_is_the_one_that_the_pipeline_keeps(spark):
+    """The pipeline sorts by the typed date, and one that cannot be read comes first."""
+    claim = dict.fromkeys(evidence.SHOWN, "1") | {"run_id": "r", "load_run_id": "a"}
+    rows = [
+        tuple((claim | {"batch_date": d, "_source_file": f"/{d}"}).values())
+        for d in ("2026-11-07", "unknown")
+    ]
+    columns = ", ".join(f"{c} STRING" for c in [*claim, "batch_date", "_source_file"])
+    terms = "run_id STRING, policy_id STRING, effective_date STRING, expiry_date STRING, "
+    terms += "coverage_limit STRING, deductible STRING"
+    found = evidence.raw_claims(
+        spark.createDataFrame(rows, columns), spark.createDataFrame([], terms)
+    )
+    assert {r["first_file"] for r in found.collect()} == {"/unknown"}
+
+
+def test_only_files_that_the_last_run_did_not_have_are_new(spark):
+    earlier = batches_of(spark, ["2026-11-01"])
+    found = evidence.mark_new_batches(batches_of(spark, ["2026-11-01", "2026-11-02"]), earlier)
+    new = {str(r["batch_date"]) for r in found.where("is_new_batch").collect()}
+    assert new == {"2026-11-02"}
+    assert evidence.mark_new_batches(earlier, earlier).where("is_new_batch").count() == 0
+
+
+def raw_of(spark, policies):
+    """The raw side of a claim that points to POL-1."""
+    claim = dict.fromkeys(evidence.SHOWN, "1") | {"claim_id": "CLM-1", "policy_id": "POL-1"}
+    ours = {"run_id": "r", "load_run_id": "a", "batch_date": "2026-11-01", "_source_file": "/f"}
+    row = claim | ours
+    columns = ", ".join(f"{c} STRING" for c in row)
+    claims = spark.createDataFrame([tuple(row.values())], columns)
+    terms = "run_id STRING, policy_id STRING, effective_date STRING, expiry_date STRING, "
+    terms += "coverage_limit STRING, deductible STRING"
+    (row,) = evidence.raw_claims(claims, spark.createDataFrame(policies, terms)).collect()
+    return row["raw_rows"][0]
+
+
+def test_a_policy_with_terms_that_we_cannot_read_was_sent_all_the_same(spark):
+    good = ("r", "POL-9", "2026-01-01", "2027-01-01", "1000", "10")
+    unreadable = ("r", "POL-1", "2026-01-01", "05/11/2027", "1000", "10")
+    assert raw_of(spark, [good, unreadable])["policy_sent"]
+    assert not raw_of(spark, [good])["policy_sent"]
 
 
 # --- Which run loaded a row

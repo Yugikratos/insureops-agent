@@ -15,12 +15,13 @@ them. The names in double braces are filled in from `config/dataops.yml`.
 | Function | Returns | Reads |
 |---|---|---|
 | `get_dq_failures` | Failed checks of one run, with new and old failures counted separately | `dq_runs`, `dq_failures` |
-| `profile_batches` | For each file: rows sent and loaded, the runs that loaded it, another file with the same rows, and the usual size | `dq_runs`, `dq_batches` |
-| `compare_with_raw` | For each file with new failures: how many were already wrong in the raw layer, where copies come from, and since when a column is written differently | `dq_runs`, `dq_failures`, `dq_batches` |
+| `profile_batches` | For each file of the last 14 batch dates: rows sent and loaded, the runs that loaded it, another file with the same rows, and the usual size | `dq_runs`, `dq_batches` |
+| `compare_with_raw` | For all new failures, and for each of the 20 files with the most: how many were already wrong in the raw layer, where copies come from, which policies no file holds, and since when a column is written differently | `dq_runs`, `dq_failures`, `dq_batches` |
 | `sample_bad_rows` | Up to 20 failing rows, new ones first, as they arrived and one layer later | `dq_runs`, `dq_failures` |
 | `trace_lineage` | Tables up to three steps upstream and downstream, or `lineage not available yet`. Raw tables have `source files` upstream | `dq_runs`, `table_lineage` |
 
-All of these tables are in the ops schema. The evidence task of the daily job fills them.
+All of these tables are in the ops schema. The evidence task of the daily job fills them, and
+`triage_scenarios` adds the test incidents. `triage_tools` also copies the lineage links.
 
 The functions run with their owner's permissions, so the agent's identity needs only `EXECUTE`. Create it
 once, as a workspace admin:
@@ -29,8 +30,9 @@ once, as a workspace admin:
 python scripts/setup_readonly_principal.py --identity dataops --admin-profile insureops
 ```
 
-The script stores the secret in a local CLI profile, `insureops-dataops`. Set
-`DATABRICKS_DATAOPS_PROFILE` to use another name. The secret expires after 90 days.
+The script stores the secret in a local CLI profile, `insureops-dataops`. If you rename it, set
+`DATABRICKS_DATAOPS_PROFILE`. The secret expires after 90 days. To renew it, delete the profile and run the
+script again.
 
 ## Decision: `run_readonly_sql`
 
@@ -73,8 +75,8 @@ same identity. The glossary is in the ops schema, so the identity also has `SELE
 were missing from it while the lineage REST API already showed them. So `trace_lineage` never
 returns an empty result. It says `lineage not available yet`, and the agent then refuses to name a cause.
 
-That table is also slow to read, about 15 seconds per query. The evidence task copies this project's links once
-per run, and the function reads the copy.
+That table is also slow to read, about 15 seconds per query. The evidence task and `triage_tools` copy this
+project's links, and the function reads the copy.
 
 ## Telling a repeated load from a file sent twice
 

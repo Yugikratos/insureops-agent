@@ -22,8 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT))
 
-# The service principal and its local CLI profile share a name.
-IDENTITIES = {"analyst": "insureops-readonly", "dataops": "insureops-dataops"}
+from agent.settings import IDENTITIES  # noqa: E402
 
 
 def grant_statements(application_id: str, gold: str, glossary: str) -> list[str]:

@@ -1,7 +1,8 @@
 """Whether a batch is as big as usual. Plain Python, so that the jobs, previews and tests agree.
 
-The limits are the repository owner's. "Usual" is the median of the recent good batches of the same
-source, and a batch is good if it arrived and was not short itself.
+The two limits are the repository owner's. The number of good batches needed is Claude Code's.
+"Usual" is the median of the recent good batches of the same source, and a batch is good if it
+arrived and was not short itself.
 """
 
 from __future__ import annotations

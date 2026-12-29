@@ -20,6 +20,7 @@ FROM_RAW = (
     "wrong_in_raw",
     "copy_of",
     "policy_sent",
+    "strange_policy_id",
     "column_checked",
     "raw_format",
     "usual_format",

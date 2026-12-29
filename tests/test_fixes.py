@@ -8,9 +8,10 @@ import triage_rows as rows
 from sqlglot import exp
 from test_causes import ONE_CAUSE
 
+import dq_rules
 from agent.causes import Case, Cause, Finding, decide
-from agent.fixes import READERS, propose, reader_sql
-from agent.safe_text import plain_sql, sql_action
+from agent.fixes import CHECKED_TOGETHER, READERS, TYPES, propose, reader_sql
+from agent.safe_sql import is_query, plain_sql
 
 BRONZE = "workspace.dev_insureops_bronze.claims"
 
@@ -24,7 +25,7 @@ def test_a_fix_is_one_query_that_only_reads_or_says_that_it_is_manual(cause):
     fix = fix_for(ONE_CAUSE[cause][0])
     if fix.query:
         plain = plain_sql(fix.query(BRONZE))
-        assert plain and sql_action(plain) == "SELECT"
+        assert plain and is_query(plain)
         assert [
             t.sql() for t in sqlglot.parse_one(plain, read="databricks").find_all(exp.Table)
         ] == [BRONZE]
@@ -52,6 +53,12 @@ def test_each_fix_changes_the_source_the_pipeline_or_a_load(cause, kinds):
     text = fix_for(ONE_CAUSE[cause][0]).with_query
     found = tuple(k for k in ("Source:", "Reload:", "Pipeline:") if k in text)
     assert found == kinds
+
+
+def test_the_columns_of_one_check_are_the_pipelines_own():
+    assert tuple(dq_rules.RAW_CHECKS["other_values_readable"]) == CHECKED_TOGETHER
+    others = [c for c in TYPES if c not in CHECKED_TOGETHER]
+    assert all([c] in [list(v) for v in dq_rules.RAW_CHECKS.values()] for c in others)
 
 
 # --- One row for each claim
@@ -116,9 +123,52 @@ def test_a_reader_never_guesses_between_day_and_month():
     assert not any(p.startswith("yyyy-") for p in patterns)
 
 
-def test_a_repeated_reference_file_has_no_query():
-    old = rows.path("policies", rows.YESTERDAY)
-    copy = {"source_file": rows.path("policies"), "same_rows_in": old, "rows_in_both": 120}
-    batch = rows.missing(rows_in_file=120, **copy)
-    fix = propose(Finding(Cause.FILE_SENT_TWICE, "bronze.policies", 150, (), (batch,)))
-    assert fix.query is None and "Manual fix needed" in fix.text and "Source:" in fix.text
+# --- What the text asks for
+
+
+def test_a_file_that_also_has_rows_of_its_own_is_not_called_a_repeat():
+    """The first file was cut off, and the complete one came afterwards."""
+    failures, _, _ = rows.sent_twice()
+    first, second = rows.path(), rows.path(name="claims_2")
+    batches = [rows.batch(rows=46, same_rows_in=second, rows_in_both=46)]
+    batches += [rows.batch(source_file=second, same_rows_in=first, rows_in_both=46)]
+    copy = rows.compared(second, new=46, copies_from_another_file=46, same_rows_in=first)
+    files = rows.with_total(copy | {"rows_in_both": 46})
+    text = fix_for(([failures[0] | {"new_rows": 46}], batches, files)).text
+    assert f"`{second}` holds all 46 rows of `{first}` and 104 more" in text
+    assert "repeats" not in text
+
+
+def test_an_old_claims_file_in_place_of_the_new_one_asks_for_the_new_one():
+    old, new = rows.path(day=rows.YESTERDAY), rows.path()
+    same = {"same_rows_in": old, "rows_in_both": 150}
+    failures = [rows.failure()]
+    batches = [rows.batch(status="missing", **same)]
+    files = rows.with_total(rows.compared(new, copies_from_another_file=150, **same))
+    text = fix_for((failures, batches, files)).text
+    assert f"`{new}` repeats `{old}`" in text and f"the claims file of {rows.TODAY}" in text
+    assert "file of" not in fix_for(rows.sent_twice()).text
+
+
+def test_every_missing_file_is_asked_for():
+    failures, batches, files = rows.late()
+    text = fix_for((failures, [rows.missing(day=rows.YESTERDAY), *batches], files)).text
+    for day in (rows.YESTERDAY, rows.TODAY):
+        assert f"the policies file of {day}" in text
+    assert "put them in" in text
+
+
+def test_every_incomplete_file_is_asked_for_and_its_tables_are_refreshed():
+    failures = [rows.batch_failure("claims"), rows.batch_failure("customers")]
+    batches = [rows.batch(s, rows=9, status="too low") for s in ("claims", "customers")]
+    text = fix_for((failures, batches, [])).text
+    for source in ("claims", "customers"):
+        assert f"the complete {source} file of {rows.TODAY}" in text
+        assert f"`{rows.path(source)}`" in text and f"bronze.{source}" in text
+
+
+def test_policies_that_we_lost_need_a_full_refresh():
+    """silver.policies reads each raw row once, so a normal run does not bring them back."""
+    lost = propose(Finding(Cause.OWN_CODE_CHANGE, "silver.policies", 150, ())).text
+    assert "full refresh of silver.policies" in lost and "run the pipeline again" not in lost
+    assert "full refresh" not in fix_for(rows.released()).text

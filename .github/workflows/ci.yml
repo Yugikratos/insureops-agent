@@ -28,7 +28,7 @@ jobs:
       - run: ruff format --check .
       - run: pytest
 
-  # The evidence job, the tools' SQL and the agent on a local Spark. The job above skips these.
+  # The code that both evidence jobs share, the tools' SQL and the agent on a local Spark. The job above skips these.
   spark:
     name: Triage on Spark
     runs-on: ubuntu-latest

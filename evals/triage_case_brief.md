@@ -1,7 +1,7 @@
 > The brief that a separate agent worked from when it wrote
 > [golden/triage_heldout.yaml](golden/triage_heldout.yaml) on 2026-12-29. Only the path of the Python
 > program has been shortened. The causes, the limits and the rule for the upstream table are the
-> repository owner's. The rest was written by Claude Code.
+> repository owner's, except the three good batches that a usual size needs, which Claude Code chose. The rest was written by Claude Code.
 
 # Brief: twelve test cases for a data-quality investigator
 
@@ -20,7 +20,7 @@ Each day, three CSV files arrive from outside: `customers`, `policies` and `clai
 
 | Table | What it holds |
 |---|---|
-| `bronze.customers`, `bronze.policies`, `bronze.claims` | The raw rows, as text, exactly as they arrived, with the file they came from and the run that loaded them |
+| `bronze.customers`, `bronze.policies`, `bronze.claims` | The raw rows, as text, exactly as they arrived, with the file they came from and the time they were loaded |
 | `silver.claims` | Our typed and checked version of every claim so far |
 | gold tables | Reports built from `silver.claims` |
 
@@ -109,7 +109,8 @@ Make them good tests:
   most obvious version of a cause if a less obvious one is just as clear.
 - **Not too easy.** Some cases should have a distraction that does not change the right answer, such as a
   release that has nothing to do with the failure, or a smaller problem in another check.
-- Leave out a claims file that never arrives. It is not settled whether one of the six causes covers it.
+- Leave out what is not settled: a claims file that never arrives, and a check for which only one cause fits
+  but explains less than half of the new failing rows.
 - Do not name real companies, people or systems.
 
 Each case has exactly these fields:
@@ -137,9 +138,10 @@ Each case has exactly these fields:
 `day` counts back from the newest batch: 0 is the newest, 1 the day before. Events apply in the order you
 list them. Always put `format` values in quotes. An empty `upstream_table` is written `""`.
 
-The previous run saw every batch except the newest, each loaded once and without a code bug. So a missing
-file from yesterday gives old failures, and a file that was loaded again gives new ones, whatever day it is
-from.
+The previous run saw every batch except the newest, each loaded once and without a code bug. So a customers
+or claims file that was already missing or short yesterday gives only old failures. A policies file gives new
+ones as well, because claims of the newest day can point to older policies. A claims file that was loaded
+again gives new failures, whatever day it is from. For customers and policies, a repeated load fails no check.
 
 ## Checking your cases
 

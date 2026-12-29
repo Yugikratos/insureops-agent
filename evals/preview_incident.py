@@ -165,7 +165,10 @@ def contents(rows: list[dict]) -> tuple:
 
 def file_facts(delivery: Delivery) -> list[dict]:
     """One line per file, and one per file that never arrived."""
-    days = sorted({day for _, day, _ in delivery.files})
+    sent_on = {day for _, day, _ in delivery.files}
+    first, last = min(sent_on), max(sent_on)  # An incident is far shorter than any long gap.
+    # Every source sends a file every day, so a day without any file counts too.
+    days = [first + timedelta(days=n) for n in range((last - first).days + 1)]
     first_with: dict[tuple, str] = {}
     lines = []
     for source in SOURCES:
@@ -330,9 +333,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.file is None:
         parser.error("give a YAML file with cases, or --events")
-    cases = yaml.safe_load(args.file.read_text(encoding="utf-8"))
+    try:
+        cases = yaml.safe_load(args.file.read_text(encoding="utf-8"))
+    except yaml.YAMLError as error:
+        # The message would show the lines around the mistake.
+        mark = getattr(error, "problem_mark", None)
+        print("not valid YAML" + (f", near line {mark.line + 1}" if mark else ""))
+        return 1
     if args.check:
-        found = [f"{c.get('id')}: {p}" for c in cases for p in problems(c)]
+        # The problem itself can give away what is in a held-out case.
+        found = [f"{c.get('id')}: not valid" for c in cases if problems(c)]
         found = found or problems_in_set(cases)
         print("\n".join(found) or f"{len(cases)} cases, all valid")
         return bool(found)

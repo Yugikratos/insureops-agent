@@ -15,6 +15,7 @@ from preview_incident import (
     TABLES,
     check_to_explain,
     facts,
+    main,
     problems,
     problems_in_set,
     typed,
@@ -253,3 +254,13 @@ def test_the_heldout_set_is_valid_and_new():
     heldout = {parse(c["id"], c["incident"]).run_id for c in cases}
     shared = len(heldout & {parse(c["id"], c["incident"]).run_id for c in load_cases("triage")})
     assert (len(heldout), shared) == (12, 0)
+
+
+def test_a_check_never_shows_what_is_in_the_file(tmp_path, capsys):
+    path = tmp_path / "cases.yaml"
+    path.write_text("- id: a\n  why: [secret\n")
+    assert main([str(path), "--check"]) == 1
+    path.write_text("- {id: a, why: secret}\n")
+    assert main([str(path), "--check"]) == 1
+    shown = capsys.readouterr()
+    assert "secret" not in shown.out + shown.err and "a: not valid" in shown.out

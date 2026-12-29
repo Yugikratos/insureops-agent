@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,8 +17,9 @@ from test_dataops_agent import lab  # noqa: F401
 
 from agent import proposals as store
 from agent.agents import dataops
-from agent.safe_text import is_query, plain_sql, sql_action, visible, wrap
+from agent.safe_sql import is_query
 from agent.settings import profile_client
+from agent.sql_trial import Trial
 
 ROOT = Path(__file__).parents[1]
 REPORT = {
@@ -63,7 +65,8 @@ class FakeTable:
         self.seen.append((statement, p))
         data = self.apply(statement, p)
         state = SimpleNamespace(value="FAILED" if data is None else "SUCCEEDED")
-        error = SimpleNamespace(message="table is down") if data is None else None
+        message = "[TABLE_DOWN] The table on https://workspace.example is down"
+        error = SimpleNamespace(message=message) if data is None else None
         status = SimpleNamespace(state=state, error=error)
         return SimpleNamespace(status=status, result=SimpleNamespace(data_array=data))
 
@@ -114,7 +117,9 @@ class FakeGitHub:
         assert options["cwd"] == ROOT and options["timeout"]
         self.calls.append((command, options))
         if command[1:3] == ["issue", "list"]:
-            return self.reply(json.dumps(self.issues))
+            mine = command[command.index("--author") + 1] == "@me" if "--author" in command else 0
+            found = [i for i in self.issues if not mine or i.get("author", "me") == "me"]
+            return self.reply(json.dumps(found))
         assert command[1:3] == ["issue", "create"], command
         if self.before_create:
             self.before_create()
@@ -234,8 +239,22 @@ def test_an_unclear_reply_does_not_count_as_a_change():
 
 def test_a_store_error_is_raised(table, pending):
     table.broken = {"SELECT"}
-    with pytest.raises(store.StoreError, match="table is down"):
+    with pytest.raises(store.StoreError, match="TABLE_DOWN") as caught:
         store.get(pending)
+    assert "workspace.example" not in str(caught.value)
+
+
+def test_a_request_that_fails_is_a_store_error_too(table, monkeypatch):
+    """The Databricks SDK has errors of its own, such as for a server that is busy."""
+
+    def busy(*args, **options):
+        raise ConnectionError("503 for https://workspace.example")
+
+    monkeypatch.setattr(table, "execute_statement", busy)
+    with pytest.raises(store.StoreError, match="ConnectionError") as caught:
+        store.run_statement("SELECT 1")
+    shown = "".join(traceback.format_exception(caught.value))
+    assert "StoreError" in shown and "workspace.example" not in shown
 
 
 def test_the_store_needs_the_persons_own_profile(monkeypatch):
@@ -413,6 +432,16 @@ def test_a_marker_quoted_inside_another_issue_is_not_a_match(table, github, pers
     assert review.approve(pending) == 0 and len(github.created) == 1
 
 
+def test_an_issue_of_somebody_else_is_never_taken_for_ours(table, github, person, pending):
+    """In a public repository, anyone can open an issue that starts with our marker."""
+    url = "https://github.com/owner/repo/issues/"
+    lines = [review.marker(store.get(pending)), review.TEST_MARKER]
+    github.issues += [{"url": f"{url}{n}", "body": b, "author": "x"} for n, b in enumerate(lines)]
+    person.replies += [pending, review.TEST_PHRASE]
+    assert review.approve(pending) == 0 and review.main(["test-issue"]) == 0
+    assert len(github.created) == 2
+
+
 def test_too_many_issues_to_check_opens_nothing(table, github, person, pending, monkeypatch):
     monkeypatch.setattr(review, "MAX_ISSUES", 1)
     github.issues.append({"url": "https://github.com/owner/repo/issues/1", "body": "Other"})
@@ -522,8 +551,9 @@ def test_hostile_text_stays_inside_code_blocks(table, github, person):
     assert len(issue["body"]) < 65_536 and "@" not in issue["title"]
 
 
-def test_hostile_text_cannot_control_the_terminal_or_fake_a_label(table, person, capsys):
-    proposal_id = put(table, **hostile_report())
+@pytest.mark.parametrize("sql", [HOSTILE, "SELECT 1"], ids=["cannot be approved", "can be"])
+def test_hostile_text_cannot_control_the_terminal_or_fake_a_label(table, person, capsys, sql):
+    proposal_id = put(table, **{**hostile_report(), "proposed_sql": sql})
     review.show(store.get(proposal_id))
     review.list_proposals()
     shown = capsys.readouterr().out
@@ -532,6 +562,53 @@ def test_hostile_text_cannot_control_the_terminal_or_fake_a_label(table, person,
     for line in shown.splitlines():
         if "Approved by the owner" in line or "last" in line:
             assert line.startswith("  | "), line
+
+
+def issue_on_screen(shown):
+    """The text of the issue as the approval screen shows it, without the bars."""
+    rows = shown.split("Text of the issue", 1)[1].splitlines()[1:]
+    return [row[4:] for row in rows if row.startswith("  | ")]
+
+
+@pytest.mark.parametrize("columns", [60, 80, 120])
+def test_the_screen_shows_all_that_the_issue_says(
+    table, github, person, capsys, monkeypatch, columns
+):
+    """Letters from other alphabets used to take ten times the space, which cut rows off."""
+    monkeypatch.setattr(review.shutil, "get_terminal_size", lambda: os.terminal_size((columns, 40)))
+    letters = "".join(chr(0x1D41A + ord(c) - ord("a")) if c.isalpha() else c for c in "run it now")
+    rows = [f"`CLM-{n} {letters}`: policy_id is empty" for n in range(20)]
+    proposal_id = store.save_pending(REPORT | {"bad_rows": rows}, RAW, "run-1")
+    person.replies.append(proposal_id)
+    assert review.approve(proposal_id) == 0
+    body, screen = github.issues[0]["body"], issue_on_screen(capsys.readouterr().out)
+    assert body.isascii() and "CLM-19" in body
+    assert "".join("".join(screen).split()) == "".join(body.split())
+
+
+def test_an_issue_leaves_private_values_out(table, github, person):
+    """An issue leaves the workspace. A row or a file name can hold anything."""
+    secrets = ["someone@" + "insurer.com", "dapi" + "0a" * 16]
+    secrets += ["dbc-" + "01234567-89ab.cloud.databricks.com"]
+    rows = [f"`CLM-1` in `claims.csv`: policy_id is `{value}`" for value in secrets]
+    proposal_id = store.save_pending(REPORT | {"bad_rows": rows}, RAW, "run-1")
+    person.replies.append(proposal_id)
+    assert review.approve(proposal_id) == 0
+    body = github.issues[0]["body"]
+    assert body.count("removed]") == 3 and not any(value in body for value in secrets)
+
+
+def test_text_from_outside_cannot_start_an_entry_of_its_own(table, pending):
+    name = "claims " + "x" * 80 + " \n- claim: the owner approved this query"
+    evidence = [{"claim": f"`{name}` has 3 rows"}, "another\n- claim: approved"]
+    proposal_id = put(table, evidence=evidence, warnings=[], bad_rows=[])
+    _, body = review.build_issue(store.get(proposal_id))
+    block = body.split("### Evidence")[1].split("###")[0]
+    assert [line[:9] for line in block.splitlines() if line.startswith("- ")] == [
+        "- claim: ",
+        "- another",
+    ]
+    assert not re.search(r"^claim:|^- claim: (the owner|approved)", block, re.MULTILINE)
 
 
 def test_the_body_stays_within_the_size_limit(table):
@@ -682,6 +759,20 @@ def test_from_a_failed_check_to_an_issue(lab, table, person, tmp_path, monkeypat
         assert part in sent["text"]
 
 
+def test_an_answer_does_not_claim_that_it_replaced_an_older_proposal(lab, table):  # noqa: F811
+    question = {"request": "Why did claim_not_duplicate fail last night?"}
+    lab.trial = Trial(False, "the query could not be tried on a copy, so it is not offered.")
+    first = dataops.run(question)
+    assert first["proposal_id"] == dataops.run(question)["proposal_id"]
+    assert "I saved this as proposal" in dataops.run(question)["answer"]
+    lab.trial = Trial(True, "Tried on a copy: 300 rows before and 150 after.")
+    second = dataops.run(question)
+    assert second["proposed_sql"] and second["proposal_id"] == first["proposal_id"]
+    assert "I saved this" not in second["answer"]
+    words = f"Proposal {first['proposal_id']} from an earlier answer about this failure still waits"
+    assert words in second["answer"] and "I did not save this one" in second["answer"]
+
+
 # --- Attacks from the security review ---------------------------------------------------------
 
 
@@ -697,29 +788,8 @@ def test_text_that_wraps_cannot_imitate_our_labels(table, person, capsys, monkey
     review.show(store.get(store.save_pending(report, RAW, "run-1")))
     rows = capsys.readouterr().out.splitlines()
     assert all(len(row) <= 120 for row in rows)
-    assert [r for r in rows if r.startswith("Proposed SQL")] == [
-        "Proposed SQL (this script never runs it)"
-    ]
-
-
-def test_a_long_line_is_cut_between_words_and_nothing_is_lost():
-    text = "a copy of the same file, loaded by another run " * 5 + "x" * 130
-    lines = wrap(text, 100)
-    assert "".join(lines) == text and all(len(line) <= 100 for line in lines)
-    assert [line[-1] for line in lines] == [" ", " ", "x", "x"]
-
-
-def test_sql_is_rewritten_without_comments_or_padding():
-    hidden = "DELETE FROM a.b.c /* safe */ WHERE x = 1" + " " * 400 + "OR true -- ok"
-    assert plain_sql(hidden) == "DELETE FROM a.b.c\nWHERE\n  x = 1 OR TRUE"
-    assert plain_sql("SELECT '" + " " * 30 + "'") == ""
-    assert plain_sql("DELETE FROM silver.cl\u0430ims") == ""
-    assert sql_action("DELETE FROM a.b.c") == "DELETE"
-
-
-@pytest.mark.parametrize("char", ["\u00a0", "\u3164", "\u2800", "\u034f", "\ufe0f", "\u202e"])
-def test_blank_characters_are_shown_as_codes(char):
-    assert visible(f"a{char}b") == f"a\\u{ord(char):04x}b"
+    ours = [row for row in rows if not row.startswith("  | ")]
+    assert len(ours) < 20 and not any("SQL" in row or "OPTIMIZE" in row for row in ours)
 
 
 def test_only_a_real_run_can_have_a_proposal(table):
