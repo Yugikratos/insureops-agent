@@ -448,7 +448,7 @@ def asked_once(call: Callable[..., list[dict]]) -> Callable[..., list[dict]]:
 
 def triage_results(runs: list[list[dict]], mlflow_run_ids: list[str]) -> dict:
     """The record of a set: all runs together, each run on its own, and each case on its own."""
-    from triage_scorers import NO_ANSWER, TOOL_UNAVAILABLE, TRIAGE_METRICS
+    from triage_scorers import NO_ANSWER, TOOL_UNAVAILABLE, TRIAGE_METRICS, rules_and_model
 
     def without_answer(rows: list[dict]) -> dict[str, int]:
         answers = [r["report"]["root_cause"] for r in rows]
@@ -466,6 +466,11 @@ def triage_results(runs: list[list[dict]], mlflow_run_ids: list[str]) -> dict:
             "answers": [r["report"]["root_cause"] for r in rows],
             "scores": {m: s for m, s in scores.items() if any(x is not None for x in s)},
         }
+        if any(r["steps"] for r in rows):
+            # What the rules decided alone, and whether the model agreed with it or stopped it.
+            line["rules"] = [r["steps"] and r["steps"]["rules"] for r in rows]
+            line["model"] = [r["steps"] and r["steps"]["model"] for r in rows]
+            line["right"] = [r["steps"] and r["steps"]["right"] for r in rows]
         if any(r["reasons"] for r in rows):
             line["reasons"] = [r["reasons"] for r in rows]
         if any(r["report"]["sql_test"] for r in rows):
@@ -480,10 +485,12 @@ def triage_results(runs: list[list[dict]], mlflow_run_ids: list[str]) -> dict:
     return {
         "summary": summarise(everything, TRIAGE_METRICS),
         **without_answer(everything),
+        "rules_and_model": rules_and_model(everything),
         "runs": [
             {
                 "mlflow_run_id": run_id,
                 **without_answer(rows),
+                "rules_and_model": rules_and_model(rows),
                 "summary": summarise(rows, TRIAGE_METRICS),
             }
             for rows, run_id in zip(runs, mlflow_run_ids, strict=True)
@@ -509,7 +516,13 @@ def finished_runs(record: dict) -> list[list[dict]]:
             "scores": scores,
             "reasons": of("reasons", {}),
             "errors": of("errors", []),
+            "steps": {k: case[k][n] for k in ("rules", "model", "right")}
+            if known(case, n)
+            else None,
         }
+
+    def known(case: dict, n: int) -> bool:
+        return "rules" in case and case["rules"][n] is not None
 
     return [[row(case, n) for case in record["cases"]] for n in range(len(record["runs"]))]
 
@@ -530,7 +543,7 @@ def run_triage(
     from agent import sql_trial
     from agent.agents import dataops
     from agent.settings import LLMSettings
-    from triage_scorers import NO_ANSWER, NOT_ENOUGH, TOOL_UNAVAILABLE, score_triage
+    from triage_scorers import NO_ANSWER, NOT_ENOUGH, TOOL_UNAVAILABLE, score_triage, steps_of
 
     cases = triage_cases(name)
     hidden = name == "heldout"
@@ -602,11 +615,13 @@ def run_triage(
                 + (" with --params set=heldout." if hidden else ".")
             )
         trace_id = mlflow.get_last_active_trace_id(thread_local=True)
+        steps = report.steps.model_dump()
         report = report.model_dump(mode="json")
         evidence = [e.model_dump(mode="json") for e in evidence]
         scores, reasons = score_triage(case, report, evidence)
         row = {k: case[k] for k in ("id", "run_id", "expected")}
         row |= {"report": report, "scores": scores, "reasons": reasons, "errors": errors}
+        row["steps"] = steps_of(case, report, steps)
         shown = {"id": case["id"]} if hidden else row
         print(json.dumps(shown, ensure_ascii=False, default=str), flush=True)
         return row | {"evidence_items": evidence, "trace_id": trace_id}

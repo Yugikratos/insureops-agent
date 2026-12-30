@@ -140,6 +140,41 @@ def claim_is_valid(claim: dict, evidence: dict[str, dict]) -> str:
     return f"not together in one row of {claim['evidence_id']}: {', '.join(sorted(needed))}"
 
 
+def steps_of(case: dict, report: dict, steps: dict) -> dict:
+    """The steps of one answer, and whether the rules alone and the final answer were right.
+
+    Right means the expected cause for the expected check, or a refusal where one was expected.
+    """
+    expected = case["expected"]
+    must_refuse = expected["root_cause"] == NOT_ENOUGH
+    same_check = must_refuse or report["failed_rule"] == expected["failed_rule"]
+    right = [
+        same_check and cause == expected["root_cause"]
+        for cause in (steps["rules"], report["root_cause"])
+    ]
+    return steps | {"right": right}
+
+
+def rules_and_model(rows: list[dict]) -> dict[str, int]:
+    """Compare the rules alone with the rules plus the model, over some answers."""
+    skipped = (TOOL_UNAVAILABLE, NO_ANSWER)
+    compared = [r["steps"] for r in rows if r["steps"] and r["report"]["root_cause"] not in skipped]
+
+    def count(model: str, right: bool) -> int:
+        return sum(s["model"] == model and s["right"][0] == right for s in compared)
+
+    return {
+        "answers": len(compared),
+        "rules_right": sum(s["right"][0] for s in compared),
+        "final_right": sum(s["right"][1] for s in compared),
+        "model_asked": sum(s["model"] != "not asked" for s in compared),
+        "wrong_stopped": count("stopped", False),
+        "right_stopped": count("stopped", True),
+        "wrong_agreed": count("agreed", False),
+        "not_compared": len(rows) - len(compared),
+    }
+
+
 def score_triage(case: dict, report: dict, evidence: list[dict]) -> tuple[dict, dict]:
     """Return every metric for one case, and the reason for each score below 1."""
     expected = case["expected"]

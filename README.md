@@ -12,7 +12,9 @@ Claims teams wait on analysts for simple numbers, and search long policy documen
 Data engineers lose hours when a quality check fails: they have to find the bad rows, trace them
 upstream, work out the cause and write a fix.
 
-This project gives each of those jobs to a specialised agent, with a person approving any fix.
+This project gives each of these problems to a specialised agent. For failed checks, rules in code
+diagnose the cause and pick a fix from a fixed list, a model double-checks the cause, and a person approves
+the fix.
 
 ## Architecture
 
@@ -72,7 +74,8 @@ sequenceDiagram
     Engineer->>DataOps: Why did this check fail?
     DataOps->>UC: Read failures, profile batches, compare with raw rows, sample bad rows, trace lineage
     UC-->>DataOps: Evidence
-    DataOps->>UC: Try the proposed query on a disposable copy
+    Note over DataOps: Rules in code name the cause, a model agrees or stops it
+    DataOps->>UC: If the fix has a query, try it on a disposable copy
     UC-->>DataOps: Rows before and after
     DataOps->>App: Save root cause and proposed fix as pending
     App->>Engineer: Ask for approval
@@ -144,7 +147,7 @@ premium for cover already provided.
 The DataOps agent finds out why a data-quality check failed, or says that it does not know. It never
 changes the pipeline's data.
 
-Rules in code make the diagnosis, and a model double-checks it. The rules know six causes. An incident
+Rules in code make the diagnosis, a model double-checks it, and a person approves the fix. The rules know six causes. An incident
 with any other cause should be refused, not worked out.
 
 1. The last task of the `daily_batch` job records the evidence of the pipeline run before it: which rows failed, which of them are new, what the
@@ -188,6 +191,7 @@ good batches, the agent says that there is not enough history.
 
 **Known limits of the evidence:**
 
+- A claims file that never arrives is refused, because none of the six causes covers it.
 - A file that holds only a header counts as a file that never arrived.
 - A file is judged by the rows it holds now. If it was loaded while it was still being written, or replaced
   after it was loaded, its size looks normal although rows are missing from our tables.
@@ -273,7 +277,7 @@ Failing rows come from files that other people send, so a row can contain text a
 | Layer | What it does | What it does not cover |
 |---|---|---|
 | Separate identity | The agent's service principal may run the five triage functions. Databricks denies it the project's tables and the proposals table | `workspace.default` and `system.ai`, which Databricks opens to every workspace user |
-| Fixed calls | Code chooses the tools and their arguments. The model cannot call anything | A misleading diagnosis |
+| Fixed calls | Code chooses the tools and their arguments. The model cannot call anything | Text in a row that sways the model to agree with an answer or stop it |
 | Code decides | The model can only agree with a cause that passed the checks, or stop an answer. Nothing it writes reaches the report | Mistakes in the checks themselves |
 | Queries only | Proposed SQL comes from two templates. Only a single `SELECT` can be saved or approved, and it runs only on a copy in a scratch schema | Whether the fix is right for data that has not arrived yet |
 | Approval | A person types the proposal ID at a terminal before an issue opens | Other programs running as that person |
@@ -450,8 +454,9 @@ little about how well a model reasons.
 
 The 14 incidents are now the development set: the agent was changed until it got them right, so its scores on
 them say little about new incidents. A separate agent wrote 12 more, the held-out set, for that. They
-have not been run yet. Once the owner has approved them, both sets run three times on one version of
-the code, and the results go here.
+have not been run yet. The owner reviewed and approved them on 2026-12-30. Both sets now run three times on one version of
+the code, and the results go here. Later runs reuse the first run's tool answers, so repeats vary only in
+the model's part.
 
 ## Run it
 

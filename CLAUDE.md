@@ -14,9 +14,10 @@ supervisor routes to:
 
 - **Analyst**: text-to-SQL on the gold tables.
 - **Policy**: RAG over the policy documents, with citations, through AI Search.
-- **DataOps**: autonomous data-quality triage. It reads failed expectations, traces Unity Catalog
-  lineage upstream, samples bad rows, diagnoses the root cause and proposes a SQL fix. A human
-  approves the fix before a GitHub issue is opened.
+- **DataOps**: data-quality triage. Code reads failed expectations, traces Unity Catalog lineage
+  upstream and samples bad rows. Rules in code diagnose the root cause and propose a fix, a model
+  double-checks the cause and can only agree or stop it, and a person approves the fix before a
+  GitHub issue is opened.
 
 Tools are Unity Catalog functions exposed through Databricks managed MCP. MLflow handles tracing
 and evaluation, a Databricks App is the UI, and Asset Bundles with GitHub Actions handle delivery.

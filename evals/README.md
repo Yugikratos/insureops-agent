@@ -5,7 +5,7 @@
 | `rag` | Policy agent: 34 draft questions, and five OWNER questions drafted with AI assistance and reviewed by the owner |
 | `sql` | Analyst agent: 20 draft questions and five draft holdout questions |
 | `routing` | Supervisor: 20 draft questions, with a marked place for the owner's |
-| `triage` | DataOps agent: 14 development cases, and 12 held-out cases that wait for the owner's review |
+| `triage` | DataOps agent: 14 development cases, and 12 held-out cases that the owner reviewed |
 
 ```powershell
 python evals/run_evals.py rag
@@ -175,7 +175,7 @@ told which run to look at. Nothing is saved as a proposal.
 | Set | Cases | Use |
 |---|---|---|
 | Development, [golden/triage.yaml](golden/triage.yaml) | 14, written by Claude Code: two for each cause, and two that must be refused | The agent was built and changed on these, so the scores show what works and not how good it is |
-| Held-out, [golden/triage_heldout.yaml](golden/triage_heldout.yaml) | 12, written by a separate agent: one for each cause, and six that must be refused | Run only once the owner has approved every case and the code is frozen |
+| Held-out, [golden/triage_heldout.yaml](golden/triage_heldout.yaml) | 12, written by a separate agent: one for each cause, and six that must be refused | Reviewed and approved by the owner on 2026-12-30. Run once, on frozen code |
 
 The separate agent worked from [triage_case_brief.md](triage_case_brief.md) in a folder of its own, without the
 code, prompts, scores or planned fixes. An earlier set was replaced before it was ever run, because its
@@ -204,18 +204,26 @@ the trial of each proposed query counted.
 
 `n` counts answers, not cases: 14 cases in three runs give 42.
 
+For every answer, the results also record what the rules decided alone (`rules`), whether the model agreed,
+stopped it or was not asked (`model`), and the final answer (`answers`). The model is asked only if the rules name a
+cause. `right` says whether the rules alone and the final answer were right. `rules_and_model` counts how many wrong
+and how many right answers the model stopped. A wrong cause that the model stops becomes a refusal, which is
+still not the right answer if the incident has a known cause.
+
 The tool server answers only about 20 calls in 11 minutes, so the runner spreads them out, and one run of the
 development set takes about 45 minutes. With `--tools-once`, later runs reuse the tool answers of the first
 one, which also saves most of the daily quota. The recorded evidence of an incident is fixed, so the agent
-sees the same rows either way. The results say whether it was used.
+sees the same rows either way. The results say whether it was used. The rules always decide the same on
+the same rows. So with `--tools-once`, the diagnosis can differ between runs only in the model's part. Proposed queries are still
+tried again in every run, and an outage gives "tool unavailable".
 
 Results are recorded only for committed code, with the commit, each run on its own and each case on its own:
 `results/triage-DEV.json` and `results/triage-HELDOUT.json`. `results/triage-ALL.json` is the first scored run, from
 before the fixes. It is the baseline and is never written again.
 
 The results are saved after every run, so an error in a later one does not lose them. The held-out set runs
-only with `--runs 3` and only once. The screen shows only case IDs and the types of errors. After the owner has set every case to
-`APPROVED` and the file is committed:
+only with `--runs 3` and only once. The screen shows only case IDs and the types of errors. It runs only if every case is
+marked `APPROVED`, as the owner decided on 2026-12-30, and all code is committed:
 
 ```powershell
 databricks bundle deploy

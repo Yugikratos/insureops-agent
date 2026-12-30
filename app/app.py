@@ -18,4 +18,4 @@ with incidents:
 
 with approvals:
     st.subheader("Fixes waiting for approval")
-    st.info("Nothing to approve. Proposed SQL fixes will appear here before any issue is opened.")
+    st.info("Nothing to approve. Proposed fixes will appear here before any issue is opened.")

@@ -10,7 +10,9 @@ from triage_scorers import (
     TRIAGE_METRICS,
     claim_is_valid,
     known_sentence,
+    rules_and_model,
     score_triage,
+    steps_of,
 )
 
 FIRST = {
@@ -242,3 +244,50 @@ def test_a_value_is_recognised_in_the_way_the_agent_shows_it(value):
     named = f"{quoted(value)} has 9 rows, and 20 are usual"
     row = {"source_file": value, "rows_in_file": 9, "usual_rows": 20.0}
     assert claim_is_valid(claim(named), {"E1": EVIDENCE[0] | {"result": [row]}}) == ""
+
+
+# --- Rules alone against rules plus model
+
+RIGHT, OTHER = "file_sent_twice", "incomplete_file"
+
+
+def compared(rules, model, final, case=CASE, rule="claim_not_duplicate"):
+    said = report(root_cause=final, failed_rule=rule)
+    return {"report": said, "steps": steps_of(case, said, {"rules": rules, "model": model})}
+
+
+def test_the_model_stops_wrong_and_right_answers():
+    rows = [
+        compared(RIGHT, "agreed", RIGHT),
+        compared(RIGHT, "stopped", NOT_ENOUGH),
+        compared(OTHER, "stopped", NOT_ENOUGH),
+        compared(OTHER, "agreed", OTHER),
+        compared(RIGHT, "stopped", NOT_ENOUGH, MUST_REFUSE),
+        compared(NOT_ENOUGH, "not asked", NOT_ENOUGH, MUST_REFUSE),
+        compared(NOT_ENOUGH, "not asked", NOT_ENOUGH),
+    ]
+    assert rules_and_model(rows) == {
+        "answers": 7,
+        "rules_right": 3,
+        "final_right": 3,
+        "model_asked": 5,
+        "wrong_stopped": 2,
+        "right_stopped": 1,
+        "wrong_agreed": 1,
+        "not_compared": 0,
+    }
+
+
+def test_the_right_cause_for_another_check_is_wrong():
+    row = compared(RIGHT, "agreed", RIGHT, rule="policy_exists")
+    assert row["steps"]["right"] == [False, False]
+
+
+@pytest.mark.parametrize("final", [TOOL_UNAVAILABLE, NO_ANSWER])
+def test_answers_without_a_model_or_a_result_are_not_compared(final):
+    counts = rules_and_model([compared(RIGHT, "no answer", final)])
+    assert (counts["answers"], counts["not_compared"]) == (0, 1)
+
+
+def test_a_record_without_steps_is_not_compared():
+    assert rules_and_model([{"report": report(), "steps": None}])["not_compared"] == 1

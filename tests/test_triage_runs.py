@@ -84,6 +84,7 @@ def row(case_id, answer, **scores):
         "report": report,
         "scores": dict.fromkeys(TRIAGE_METRICS) | scores,
         "reasons": {k: "why" for k, v in scores.items() if v < 1},
+        "steps": None,
     }
 
 
@@ -187,7 +188,11 @@ def test_the_tools_can_be_asked_once_for_all_runs():
 
 def answered(run_id):
     report = dataops.TriageReport(
-        failed_rule="r", root_cause=NOT_ENOUGH, confidence_reason="secret row", needs_human=True
+        failed_rule="r",
+        root_cause=NOT_ENOUGH,
+        confidence_reason="secret row",
+        needs_human=True,
+        steps=dataops.Steps(rules=NOT_ENOUGH),
     )
     item = {"id": "E1", "tool": "get_dq_failures", "arguments": {}, "result": [{"rule": "r"}]}
     return report, [dataops.Evidence(**item)]
@@ -385,12 +390,39 @@ def test_runs_of_another_version_are_never_added(suite, monkeypatch):
 def test_a_record_can_be_read_back_as_the_runs_it_came_from():
     good = row("a", "file_sent_twice", root_cause_accuracy=1.0) | {"errors": ["ValueError"]}
     good["report"] |= {"sql_test": "Tried", "fix": "Reload"}
+    good["steps"] = {"rules": "file_sent_twice", "model": "agreed", "right": [True, True]}
     alone = triage_results([[good]], ["m1"])
     assert triage_results(run_evals.finished_runs(alone), ["m1"]) == alone
     assert alone["cases"][0]["fixes"] == ["Reload"]
     bad = row("a", NOT_ENOUGH, root_cause_accuracy=0.0) | {"errors": []}
+    bad["steps"] = {"rules": "file_sent_twice", "model": "stopped", "right": [True, False]}
     record = triage_results([[good], [bad]], ["m1", "m2"])
     assert triage_results(run_evals.finished_runs(record), ["m1", "m2"]) == record
+
+
+def test_a_run_records_what_the_rules_and_the_model_said(suite):
+    def agent(run_id):
+        report, items = answered(run_id)
+        steps = dataops.Steps(rules="file_sent_twice", model="stopped")
+        return report.model_copy(update={"steps": steps}), items
+
+    suite.agent = agent
+    suite(runs=2)
+    saved = suite.saved()
+    assert saved["cases"][0]["rules"] == ["file_sent_twice"] * 2
+    assert saved["cases"][0]["model"] == ["stopped"] * 2
+    assert saved["cases"][0]["answers"] == [NOT_ENOUGH] * 2
+    # Both cases should have been refused, so the model stopped a wrong answer each time.
+    assert saved["runs"][0]["rules_and_model"]["wrong_stopped"] == 2
+    assert saved["rules_and_model"]["wrong_stopped"] == 4
+
+
+def test_the_steps_survive_when_missing_runs_are_added(suite):
+    stopped_after_one_run(suite)
+    before = suite.saved("HELDOUT")["runs"][0]
+    suite("heldout", 3, resume=True)
+    assert suite.saved("HELDOUT")["runs"][0] == before
+    assert len(suite.saved("HELDOUT")["cases"][0]["rules"]) == 3
 
 
 def test_a_query_that_was_not_offered_is_explained_in_the_record():

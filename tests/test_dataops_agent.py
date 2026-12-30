@@ -283,6 +283,50 @@ def test_other_checks_that_may_have_another_cause_are_named(lab):
     ]
 
 
+# --- What the rules and the model each said
+
+
+def said(report):
+    return report.steps.rules, report.steps.model
+
+
+def test_the_rules_and_a_model_that_agrees_are_recorded(lab):
+    report = dataops.triage()
+    assert said(report) == ("load_repeated_without_cleanup", "agreed")
+    assert report.root_cause == "load_repeated_without_cleanup"
+
+
+def test_a_model_that_stops_the_rules_is_recorded(lab):
+    lab.reply = Diagnosis(causes_that_fit=[], confidence_reason="E1")
+    report = dataops.triage()
+    assert said(report) == ("load_repeated_without_cleanup", "stopped") and refused(report)
+
+
+@pytest.mark.parametrize(("new", "rules"), [(4, NOT_ENOUGH), (0, "no new failures")])
+def test_the_model_is_not_asked_when_the_rules_name_no_cause(lab, new, rules):
+    lab.tools["get_dq_failures"] = [failure(new=new)]
+    report = dataops.triage()
+    assert said(report) == (rules, "not asked") and report.root_cause == rules
+    assert lab.prompts == []
+
+
+def test_a_model_that_gives_no_answer_is_recorded(lab, monkeypatch):
+    monkeypatch.setattr(dataops, "get_chat_model", lambda settings: 1 / 0)
+    assert said(dataops.triage()) == ("load_repeated_without_cleanup", "no answer")
+
+
+def test_nothing_is_recorded_for_the_rules_if_a_tool_failed(lab):
+    lab.tools["profile_batches"] = ToolError("down")
+    assert said(dataops.triage()) == ("", "not asked")
+
+
+def test_the_steps_change_neither_a_saved_proposal_nor_the_answer(lab):
+    """An earlier proposal of the same report must still count as the same."""
+    report = dataops.triage()
+    assert "steps" not in report.model_dump() and "steps" not in report.model_dump_json()
+    assert "agreed" not in dataops.describe(report)
+
+
 # --- Tools that do not answer
 
 TOOLS = ("get_dq_failures", "profile_batches", "compare_with_raw", "sample_bad_rows")
@@ -548,7 +592,7 @@ def test_run_saves_a_proposal_and_says_nothing_changed(lab, saved):
     assert "I saved this as proposal tp-12, which waits for your approval." in reply["answer"]
     assert reply["answer"].endswith("Nothing has been changed.")
     assert (reply["proposal_id"], reply["refused"]) == ("tp-12", False)
-    assert set(TriageReport.model_fields) <= set(reply)
+    assert set(TriageReport.model_fields) - set(reply) == {"steps"}
     ((report, evidence, run_id),) = saved.kept
     assert report.proposed_sql and (len(evidence), run_id) == (5, "run-7")
 

@@ -6,7 +6,7 @@
 
 Nothing here opens an issue or runs a proposed query, and only a query can be saved: a statement
 that could change a table is refused. Every value goes to Databricks as a named parameter, because
-reports and evidence contain text from a model and from data rows. The table is written with the
+reports and evidence contain text from data rows. The table is written with the
 person's own CLI profile: the agent's identity must have no access to it.
 """
 

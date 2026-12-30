@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from typing import Literal
 
 import mlflow
 from mlflow.entities import SpanType
@@ -141,6 +142,14 @@ class ReportedClaim(BaseModel):
     tool: str
 
 
+class Steps(BaseModel):
+    """What the rules decided alone, and what the model then said. Nothing is decided from it."""
+
+    # A cause or a reason to give none. Empty if a tool failed before the rules could decide.
+    rules: str = ""
+    model: Literal["not asked", "agreed", "stopped", "no answer"] = "not asked"
+
+
 class TriageReport(BaseModel):
     failed_rule: str
     root_cause: str
@@ -156,6 +165,8 @@ class TriageReport(BaseModel):
     warnings: list[str] = []
     bad_rows: list[str] = []
     needs_human: bool
+    # Only for the evals. Left out of what is saved, so equal reports stay equal.
+    steps: Steps = Field(default_factory=Steps, exclude=True)
 
 
 # --- Gathering the evidence
@@ -172,6 +183,7 @@ class Collector:
         self.items: list[Evidence] = []
         # Fields of the report that are known already, also if a later tool does not answer.
         self.known: dict = {}
+        self.steps = Steps()
 
     def call(self, tool: str, **arguments) -> list[dict]:
         with mlflow.start_span(name=tool, span_type=SpanType.TOOL) as span:
@@ -390,6 +402,7 @@ def investigate(
                 needs_human=True,
                 **{"failed_rule": rule or ""} | found.known,
             )
+        report.steps = found.steps
         span.set_attributes({"run_id": run_id, "root_cause": report.root_cause})
         span.set_outputs(report.model_dump())
     return report, found.items, run_id
@@ -416,6 +429,7 @@ def _investigate(
             why = "There is no earlier run to compare with, and only older batches fail."
         elif failure:
             why = "Every failure was already there in the last run."
+        found.steps.rules = NO_NEW_FAILURES
         report = TriageReport(
             root_cause=NO_NEW_FAILURES,
             evidence=found.claims((fact,)) if fact else [],
@@ -451,6 +465,7 @@ def _investigate(
         )
         return report, run_id
 
+    found.steps.rules = NOT_ENOUGH
     if missing := missing_evidence(case, lineage):
         reason, fact = missing
         return refuse(reason, (fact,))
@@ -458,9 +473,12 @@ def _investigate(
     finding = decision.finding
     if finding is None:
         return refuse(decision.reason, decision.facts)
+    found.steps = Steps(rules=finding.cause.value, model="no answer")
     draft = diagnose(failure["rule"], found.items)
+    agreed = finding.cause in draft.causes_that_fit
+    found.steps.model = "agreed" if agreed else "stopped"
     text, from_source = CAUSE_TEXT[finding.cause]
-    if finding.cause not in draft.causes_that_fit:
+    if not agreed:
         reason = f"The checks show that {text}, but the model that read the evidence did not agree."
         return refuse(reason, finding.facts)
 
