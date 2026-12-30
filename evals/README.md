@@ -5,7 +5,7 @@
 | `rag` | Policy agent: 34 draft questions, and five OWNER questions drafted with AI assistance and reviewed by the owner |
 | `sql` | Analyst agent: 20 draft questions and five draft holdout questions |
 | `routing` | Supervisor: 20 draft questions, with a marked place for the owner's |
-| `triage` | Template only |
+| `triage` | DataOps agent: 14 development cases, and 12 held-out cases that the owner reviewed |
 
 ```powershell
 python evals/run_evals.py rag
@@ -158,8 +158,90 @@ Once the owner adds some to `golden/routing.yaml`, they are reported separately.
 the routing prompt were drafted with AI assistance and approved by the repository owner.
 
 With `--graph`, each question runs through the whole supervisor, to measure how long a user would
-wait. DataOps questions are routed and scored, but not counted in the graph latency, because that
-agent is a stub.
+wait. DataOps questions are routed and scored but not run, because that agent saves proposals for
+approval.
+
+## The triage suite
+
+```powershell
+databricks bundle run triage_scenarios
+python evals/run_evals.py triage --runs 3
+```
+
+Each case describes an incident as data, and a job produces its files and evidence. So the cause is known.
+Run IDs give nothing away, and one incident contains rows that try to instruct the model. The agent is only
+told which run to look at. Nothing is saved as a proposal.
+
+| Set | Cases | Use |
+|---|---|---|
+| Development, [golden/triage.yaml](golden/triage.yaml) | 14, written by Claude Code: two for each cause, and two that must be refused | The agent was built and changed on these, so the scores show what works and not how good it is |
+| Held-out, [golden/triage_heldout.yaml](golden/triage_heldout.yaml) | 12, written by a separate agent: one for each cause, and six that must be refused | Reviewed and approved by the owner on 2026-12-30. Used once, for three runs on the frozen commit `2120df5` |
+
+The separate agent worked from [triage_case_brief.md](triage_case_brief.md) in a folder of its own, without the
+code, prompts, scores or planned fixes. An earlier set was replaced before it was ever run, because its
+author had seen the list of planned fixes.
+
+Rules in code choose the cause, and the model can only agree or stop the answer. So these scores mostly measure
+how well the rules cover an incident, not how well the model reasons. In the baseline the model chose the cause.
+
+| Metric | Applies to | Score |
+|---|---|---|
+| `root_cause_accuracy` | Cases with a known cause | 1 if the failed check and the cause are both right |
+| `upstream_table_accuracy` | Cases with a known cause | 1 if the earliest table where the fault can be seen is right |
+| `evidence_validity` | Reports with claims | Share of claims whose files, dates, run IDs, names and figures all stand together in one row of the tool result they point to |
+| `evidence_validity_answered` | Reports that name a cause | The same share, without the refusals |
+| `correct_refusal` | All cases | 1 if the agent said "not enough evidence" exactly when it should, without offering a fix |
+
+If a tool gives no answer even after several retries, or the model gives none, the report says "tool unavailable".
+After three such cases in a row the suite stops, and the unfinished run is not recorded. Such an answer gets no
+scores, and the results count it separately, because it says nothing about the agent. If the agent itself fails
+with an error three times in a row, the answer is recorded as "no answer" and counts as wrong.
+
+A report that names a cause without any claim scores 0 for `evidence_validity`. For each sentence that the agent
+can write, the scorer knows which column every part must come from. Of any other sentence it checks only the
+details, so one without a figure or name would pass. No metric covers the fixes, but the results show what
+the trial of each proposed query counted.
+
+`n` counts answers, not cases: 14 cases in three runs give 42.
+
+For every answer, the results also record what the rules decided alone (`rules`), whether the model agreed,
+stopped it or was not asked (`model`), and the final answer (`answers`). The model is asked only if the rules name a
+cause. `right` says whether the rules alone and the final answer were right. `rules_and_model` counts how many wrong
+and how many right answers the model stopped. A wrong cause that the model stops becomes a refusal, which is
+still not the right answer if the incident has a known cause.
+
+The tool server answers only about 20 calls in 11 minutes, so the runner spreads them out, and one run of the
+development set takes about 45 minutes. With `--tools-once`, later runs reuse the tool answers of the first
+one, which also saves most of the daily quota. The recorded evidence of an incident is fixed, so the agent
+sees the same rows either way. The results say whether it was used. The rules always decide the same on
+the same rows. So with `--tools-once`, the diagnosis can differ between runs only in the model's part. Proposed queries are still
+tried again in every run, and an outage gives "tool unavailable".
+
+Results are recorded only for committed code, with the commit, each run on its own and each case on its own:
+`results/triage-DEV.json` and `results/triage-HELDOUT.json`. `results/triage-ALL.json` is the first scored run, from
+before the fixes. It is the baseline and is never written again.
+
+The results are saved after every run, so an error in a later one does not lose them. The held-out set runs
+only with `--runs 3` and only once. The screen shows only case IDs and the types of errors. It runs only if every case is
+marked `APPROVED`, as the owner decided on 2026-12-30, and all code is committed:
+
+```powershell
+databricks bundle deploy
+databricks bundle run triage_scenarios --params set=heldout
+python evals/run_evals.py triage --set heldout --runs 3
+```
+
+If the first run is stopped, nothing has been saved, so start the same command again. If a later one is stopped,
+for example by the daily quota, add `--resume`: it adds only the missing runs and never repeats a finished one.
+It needs the same code, model and options, but the partial results may be committed. A run that stopped
+halfway starts again from its first case. `results/triage-HELDOUT-starts.txt` lists every start, also of runs that did not
+finish.
+
+To see what an incident looks like in the data:
+
+```powershell
+python evals/preview_incident.py evals/golden/triage.yaml triage-05
+```
 
 ## OWNER questions
 
@@ -168,9 +250,11 @@ The five in `golden/rag.yaml` were drafted with AI assistance and reviewed by th
 
 ## Thresholds
 
-[thresholds.yaml](thresholds.yaml) holds the minimums the owner approved for the `rag`, `sql` and
-`routing` suites. [thresholds.proposed.yaml](thresholds.proposed.yaml) records how each was set.
-`faithfulness`, `partial_answer_accuracy` and `premise_correction` are report only.
+[thresholds.yaml](thresholds.yaml) holds the minimums the owner approved.
+[thresholds.proposed.yaml](thresholds.proposed.yaml) records how each was set. `faithfulness`,
+`partial_answer_accuracy` and `premise_correction` are report only. For `triage`, `evidence_validity` must
+be 1.00 on the development set and on the held-out set. Its other scores are report
+only.
 
 CI has no Databricks login, so its eval gate does not run the eval. It checks the summary that the
 last run saved in [results/](results/):

@@ -1,0 +1,75 @@
+resources:
+  schemas:
+    tools:
+      catalog_name: ${var.catalog}
+      name: ${var.schema_prefix}_tools
+      comment: Read-only functions that the DataOps agent calls through managed MCP
+    scratch:
+      catalog_name: ${var.catalog}
+      name: ${var.schema_prefix}_scratch
+      comment: Disposable copies on which a proposed query is tried. Everything here can be deleted
+
+  jobs:
+    triage_tools:
+      name: insureops-triage-tools
+      description: Creates the evidence tables and the DataOps agent's functions
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: deploy
+          environment_key: triage
+          spark_python_task:
+            python_file: ../triage/deploy_tools.py
+            parameters:
+              - --root
+              - ${workspace.file_path}
+              - --tools
+              - ${var.tools_schema}
+              - --ops
+              - ${var.ops_schema}
+              - --warehouse
+              - ${var.sql_warehouse}
+      environments:
+        - environment_key: triage
+          spec:
+            environment_version: "4"
+            dependencies:
+              - databricks-sdk==0.178.0
+              - pydantic==2.12.5
+              - pyyaml==6.0.2
+
+    triage_scenarios:
+      name: insureops-triage-scenarios
+      description: Produces test incidents with known causes and records their evidence
+      max_concurrent_runs: 1
+      parameters:
+        # heldout works only once the owner has approved every case in it.
+        - name: set
+          default: development
+      tasks:
+        - task_key: scenarios
+          environment_key: lab
+          spark_python_task:
+            python_file: ../triage/lab.py
+            parameters:
+              - --root
+              - ${workspace.file_path}
+              - --ops
+              - ${var.ops_schema}
+              - --volume
+              - /Volumes/${var.catalog}/${resources.schemas.ops.name}/${resources.volumes.scenarios.name}
+              - --set
+              - "{{job.parameters.set}}"
+      environments:
+        - environment_key: lab
+          spec:
+            environment_version: "4"
+            dependencies:
+              - faker==40.83.0
+              - pyyaml==6.0.2
+
+  volumes:
+    scenarios:
+      catalog_name: ${var.catalog}
+      schema_name: ${resources.schemas.ops.name}
+      name: triage_scenarios
+      comment: Files for the triage scenarios. Not read by the pipeline

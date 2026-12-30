@@ -6,19 +6,33 @@
 document title, section and chunk ID. It takes and returns typed values, so an MCP server can
 register it as it is. No server is deployed yet: the Policy agent calls it as a Python function.
 
-## SQL function stubs
+## DataOps functions
 
-Each `.sql` file defines one Unity Catalog function. Databricks managed MCP exposes every
-function in a schema as a tool, so no separate MCP server is needed.
+Each `.sql` file defines one Unity Catalog function. Databricks managed MCP exposes every function in a
+schema as a tool, so no separate MCP server is needed. `databricks bundle run triage_tools` creates
+them. The names in double braces are filled in from `config/dataops.yml`.
 
-These are stubs: the signatures and comments are in place, and each body returns no rows.
-Replace `{{catalog}}` and `{{schema}}` before running them. The bundle does not deploy them yet.
-
-| Function | Purpose | Planned source |
+| Function | Returns | Reads |
 |---|---|---|
-| `get_dq_failures` | Failed expectations per rule and update | `pipeline_event_log` in the ops schema |
-| `trace_lineage` | Upstream tables of a table | `system.access.table_lineage` |
-| `sample_bad_rows` | Example rows that failed a rule | `claims_quarantine` in the silver schema |
+| `get_dq_failures` | Failed checks of one run, with new and old failures counted separately | `dq_runs`, `dq_failures` |
+| `profile_batches` | For each file of the last 14 batch dates: rows sent and loaded, the runs that loaded it, another file with the same rows, and the usual size | `dq_runs`, `dq_batches` |
+| `compare_with_raw` | For all new failures, and for each of the 20 files with the most: how many were already wrong in the raw layer, where copies come from, which policies no file holds, and since when a column is written differently | `dq_runs`, `dq_failures`, `dq_batches` |
+| `sample_bad_rows` | Up to 20 failing rows, new ones first, as they arrived and one layer later | `dq_runs`, `dq_failures` |
+| `trace_lineage` | Tables up to three steps upstream and downstream, or `lineage not available yet`. Raw tables have `source files` upstream | `dq_runs`, `table_lineage` |
+
+All of these tables are in the ops schema. The evidence task of the daily job fills them, and
+`triage_scenarios` adds the test incidents. `triage_tools` also copies the lineage links.
+
+The functions run with their owner's permissions, so the agent's identity needs only `EXECUTE`. Create it
+once, as a workspace admin:
+
+```powershell
+python scripts/setup_readonly_principal.py --identity dataops --admin-profile insureops
+```
+
+The script stores the secret in a local CLI profile, `insureops-dataops`. If you rename it, set
+`DATABRICKS_DATAOPS_PROFILE`. The secret expires after 90 days. To renew it, delete the profile and run the
+script again.
 
 ## Decision: `run_readonly_sql`
 
@@ -46,7 +60,7 @@ are allowed.
 The identity is a service principal, created once by a workspace admin:
 
 ```powershell
-python scripts/setup_readonly_principal.py --admin-profile insureops
+python scripts/setup_readonly_principal.py --identity analyst --admin-profile insureops
 ```
 
 The script stores the secret in a local CLI profile, `insureops-readonly`. Set
@@ -57,12 +71,25 @@ same identity. The glossary is in the ops schema, so the identity also has `SELE
 
 ## Lineage delay
 
-`system.access.table_lineage` lags behind the pipeline: a few minutes after the first run, new
-tables were missing from it while the lineage REST API already showed them. `trace_lineage` should
-not read an empty result as "no upstream tables".
+`system.access.table_lineage` lags behind the pipeline: a few minutes after the first run, new tables
+were missing from it while the lineage REST API already showed them. So `trace_lineage` never
+returns an empty result. It says `lineage not available yet`, and the agent then refuses to name a cause.
 
-## Counting failures
+That table is also slow to read, about 15 seconds per query. The evidence task and `triage_tools` copy this
+project's links, and the function reads the copy.
 
-`silver.claims` is a materialized view, so its expectation counts in the event log can cover every
-claim so far, not only the new batch. `get_dq_failures` should compare an update with the previous
-one, or count `claims_quarantine` rows by `batch_date`, to find what is new.
+## Telling a repeated load from a file sent twice
+
+Both leave the same duplicates in our tables, so the evidence has to show where each copy came from:
+
+- **A repeated load:** one file, loaded by two or more of our own runs (`times_loaded`, `load_run_ids`).
+- **A file sent twice:** two files with different names and the same rows (`same_rows_in`, `rows_in_both`).
+
+The pipeline does not store which run loaded a row. The evidence task works it out from the load time and
+the start and end of each run in the pipeline's event log. A load from before the log begins is named after its time.
+
+## New and old failures
+
+`silver.claims` is recomputed over every claim so far, so an expectation keeps counting old failures.
+The evidence task therefore gives each failing row a key and compares it with the previous real run.
+On the first run there is nothing to compare with, so failures in the newest batch count as new.

@@ -1,4 +1,4 @@
-# PROPOSED thresholds for the rag suite. Nothing reads this file.
+# PROPOSED thresholds. Nothing reads this file.
 # The owner decides, and copies what they accept into evals/thresholds.yaml.
 #
 # Based on the draft-question run of 2026-12-24 (34 questions). For each metric:
@@ -86,3 +86,33 @@ routing:
     questions: 20
     gate: true
     note: "Draft questions only. Set this again once the owner's questions are added."
+
+# Claude Code proposed 0.92 for evidence_validity, from the single scored run of 2026-12-29 over 14
+# draft cases. The owner decided on 1.00, and on report only for the other triage scores.
+triage:
+  evidence_validity:
+    minimum: 1.00
+    baseline: 1.000
+    questions: 14
+    gate: true
+  evidence_validity_answered:
+    minimum: 1.00
+    baseline: 1.000
+    questions: 9
+    gate: false
+    note: "The same check without the refusals. It is part of evidence_validity, so it needs no gate of its own."
+  root_cause_accuracy:
+    minimum: 0.58
+    baseline: 0.667
+    questions: 12
+    gate: false
+  upstream_table_accuracy:
+    minimum: 0.41
+    baseline: 0.500
+    questions: 12
+    gate: false
+  correct_refusal:
+    minimum: 0.57
+    baseline: 0.643
+    questions: 14
+    gate: false

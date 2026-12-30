@@ -1,19 +1,13 @@
 """Silver: typed, validated records. Rules live in dq_rules.py."""
 
 from pyspark import pipelines as dp
-from pyspark.sql import Window
 from pyspark.sql import functions as F
 
 import dq_rules as rules
+from claim_checks import POLICY_AMOUNTS, POLICY_DATES, check_claims, typed
 
 BRONZE = spark.conf.get("insureops.bronze_schema")
 SILVER = spark.conf.get("insureops.silver_schema")
-
-
-def typed(df, dates=(), decimals=()):
-    columns = {c: F.to_date(c) for c in ("batch_date", *dates)}
-    columns |= {c: F.col(c).cast("decimal(18,2)") for c in decimals}
-    return df.withColumns(columns).drop("_rescued_data")
 
 
 @dp.table(
@@ -39,30 +33,16 @@ def customers():
 def policies():
     return typed(
         spark.readStream.table(f"{BRONZE}.policies"),
-        dates=("effective_date", "expiry_date"),
-        decimals=("annual_premium", "coverage_limit", "deductible"),
+        dates=POLICY_DATES,
+        decimals=POLICY_AMOUNTS,
     )
 
 
 @dp.temporary_view(name="claims_checked")
 def claims_checked():
     """Typed claims plus the two facts a row-level rule cannot see on its own."""
-    claims = typed(
-        spark.read.table(f"{BRONZE}.claims"),
-        dates=("loss_date", "reported_date"),
-        decimals=("claim_amount", "assessed_amount", "paid_amount"),
-    )
-    first_seen = Window.partitionBy("claim_id").orderBy("batch_date", "_source_file")
-    known = (
-        spark.read.table(f"{SILVER}.policies")
-        .select("policy_id")
-        .distinct()
-        .withColumn("policy_found", F.lit(True))
-    )
-    return (
-        claims.withColumn("duplicate_rank", F.row_number().over(first_seen))
-        .join(known, "policy_id", "left")
-        .withColumn("policy_found", F.coalesce("policy_found", F.lit(False)))
+    return check_claims(
+        spark.read.table(f"{BRONZE}.claims"), spark.read.table(f"{SILVER}.policies")
     )
 
 

@@ -21,7 +21,7 @@ from mlflow.entities import SpanType
 from pydantic import BaseModel
 from sqlglot import exp
 
-from agent.settings import analyst_settings, readonly_profile
+from agent.settings import IDENTITIES, analyst_settings, profile_client, readonly_profile
 
 DIALECT = "databricks"
 LIMIT = 200
@@ -166,9 +166,7 @@ def check_query(sql: str, gold_schema: str | None = None) -> str:
 
 @lru_cache(maxsize=1)
 def _client():
-    from databricks.sdk import WorkspaceClient
-
-    w = WorkspaceClient(profile=readonly_profile())
+    w = profile_client(readonly_profile(), identity=IDENTITIES["analyst"])
     name = analyst_settings().sql_warehouse
     warehouse = next(x.id for x in w.warehouses.list() if x.name == name)
     return w, warehouse

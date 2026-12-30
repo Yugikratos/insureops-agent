@@ -28,7 +28,12 @@ agent = [
     "langchain-anthropic>=1.9",
     "langgraph>=1.3",
 ]
-evals = ["mlflow[databricks]>=3"]
+evals = [
+    "faker>=30",  # the triage cases are made by the data generator
+    "mlflow[databricks]>=3",
+]
+# For tests/test_triage_evidence.py, which also needs Java 17.
+spark = ["pyspark==4.0.1"]
 
 [build-system]
 requires = ["setuptools>=75"]
@@ -41,7 +46,7 @@ packages = ["agent", "agent.agents", "tools"]
 testpaths = ["tests"]
 addopts = "-m 'not slow'"
 markers = ["slow: calls a model on Databricks. Run with: pytest -m slow"]
-pythonpath = [".", "data", "pipeline", "rag", "evals", "scripts"]
+pythonpath = [".", "data", "pipeline", "rag", "evals", "scripts", "triage"]
 
 [tool.ruff]
 line-length = 100

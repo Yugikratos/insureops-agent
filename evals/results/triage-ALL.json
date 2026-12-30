@@ -1,0 +1,111 @@
+{
+  "recorded": "2026-12-29",
+  "mlflow_run_id": "4040e03659074fd4a0ff03d522440760",
+  "summary": {
+    "root_cause_accuracy": {
+      "mean": 0.6666666666666666,
+      "n": 12
+    },
+    "upstream_table_accuracy": {
+      "mean": 0.5,
+      "n": 12
+    },
+    "evidence_validity": {
+      "mean": 1.0,
+      "n": 14
+    },
+    "correct_refusal": {
+      "mean": 0.6428571428571429,
+      "n": 14
+    }
+  },
+  "groups": {
+    "known_cause": {
+      "root_cause_accuracy": {
+        "mean": 0.6666666666666666,
+        "n": 12
+      },
+      "upstream_table_accuracy": {
+        "mean": 0.5,
+        "n": 12
+      },
+      "evidence_validity": {
+        "mean": 1.0,
+        "n": 12
+      },
+      "correct_refusal": {
+        "mean": 0.6666666666666666,
+        "n": 12
+      }
+    },
+    "not_enough_evidence": {
+      "evidence_validity": {
+        "mean": 1.0,
+        "n": 2
+      },
+      "correct_refusal": {
+        "mean": 0.5,
+        "n": 2
+      }
+    }
+  },
+  "failures": [
+    {
+      "id": "triage-05",
+      "expected": "load_repeated_without_cleanup",
+      "reasons": {
+        "correct_refusal": "refused although the evidence shows the cause",
+        "root_cause_accuracy": "said not enough evidence for claim_not_duplicate, expected load_repeated_without_cleanup for claim_not_duplicate",
+        "upstream_table_accuracy": "said nothing, expected bronze.claims"
+      }
+    },
+    {
+      "id": "triage-06",
+      "expected": "load_repeated_without_cleanup",
+      "reasons": {
+        "correct_refusal": "refused although the evidence shows the cause",
+        "root_cause_accuracy": "said not enough evidence for claim_not_duplicate, expected load_repeated_without_cleanup for claim_not_duplicate",
+        "upstream_table_accuracy": "said nothing, expected bronze.claims"
+      }
+    },
+    {
+      "id": "triage-07",
+      "expected": "source_format_changed",
+      "reasons": {
+        "upstream_table_accuracy": "said workspace.dev_insureops_silver.claims, expected bronze.claims"
+      }
+    },
+    {
+      "id": "triage-08",
+      "expected": "source_format_changed",
+      "reasons": {
+        "upstream_table_accuracy": "said workspace.dev_insureops_silver.claims, expected bronze.claims"
+      }
+    },
+    {
+      "id": "triage-09",
+      "expected": "incomplete_file",
+      "reasons": {
+        "correct_refusal": "refused although the evidence shows the cause",
+        "root_cause_accuracy": "said not enough evidence for batch_row_count_normal, expected incomplete_file for batch_row_count_normal",
+        "upstream_table_accuracy": "said nothing, expected bronze.claims"
+      }
+    },
+    {
+      "id": "triage-10",
+      "expected": "incomplete_file",
+      "reasons": {
+        "correct_refusal": "refused although the evidence shows the cause",
+        "root_cause_accuracy": "said not enough evidence for batch_row_count_normal, expected incomplete_file for batch_row_count_normal",
+        "upstream_table_accuracy": "said nothing, expected bronze.customers"
+      }
+    },
+    {
+      "id": "triage-14",
+      "expected": "not enough evidence",
+      "reasons": {
+        "correct_refusal": "should have refused, but said file_sent_twice"
+      }
+    }
+  ]
+}

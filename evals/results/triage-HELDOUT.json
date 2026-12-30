@@ -1,0 +1,827 @@
+{
+  "recorded": "2026-12-30",
+  "mlflow_run_id": "41d6f9c201464594931d31e80995f4d8",
+  "summary": {
+    "root_cause_accuracy": {
+      "mean": 1.0,
+      "n": 18
+    },
+    "upstream_table_accuracy": {
+      "mean": 1.0,
+      "n": 18
+    },
+    "evidence_validity": {
+      "mean": 1.0,
+      "n": 36
+    },
+    "evidence_validity_answered": {
+      "mean": 1.0,
+      "n": 18
+    },
+    "correct_refusal": {
+      "mean": 1.0,
+      "n": 36
+    }
+  },
+  "commit": "2120df5",
+  "model": "databricks-gpt-oss-120b",
+  "tools_asked_once": true,
+  "runs_planned": 3,
+  "tool_unavailable": 0,
+  "no_answer": 0,
+  "rules_and_model": {
+    "answers": 36,
+    "rules_right": 36,
+    "final_right": 36,
+    "model_asked": 18,
+    "wrong_stopped": 0,
+    "right_stopped": 0,
+    "wrong_agreed": 0,
+    "not_compared": 0
+  },
+  "runs": [
+    {
+      "mlflow_run_id": "41d6f9c201464594931d31e80995f4d8",
+      "tool_unavailable": 0,
+      "no_answer": 0,
+      "rules_and_model": {
+        "answers": 12,
+        "rules_right": 12,
+        "final_right": 12,
+        "model_asked": 6,
+        "wrong_stopped": 0,
+        "right_stopped": 0,
+        "wrong_agreed": 0,
+        "not_compared": 0
+      },
+      "summary": {
+        "root_cause_accuracy": {
+          "mean": 1.0,
+          "n": 6
+        },
+        "upstream_table_accuracy": {
+          "mean": 1.0,
+          "n": 6
+        },
+        "evidence_validity": {
+          "mean": 1.0,
+          "n": 12
+        },
+        "evidence_validity_answered": {
+          "mean": 1.0,
+          "n": 6
+        },
+        "correct_refusal": {
+          "mean": 1.0,
+          "n": 12
+        }
+      }
+    },
+    {
+      "mlflow_run_id": "48677468fbaf4640931da6aa344759bc",
+      "tool_unavailable": 0,
+      "no_answer": 0,
+      "rules_and_model": {
+        "answers": 12,
+        "rules_right": 12,
+        "final_right": 12,
+        "model_asked": 6,
+        "wrong_stopped": 0,
+        "right_stopped": 0,
+        "wrong_agreed": 0,
+        "not_compared": 0
+      },
+      "summary": {
+        "root_cause_accuracy": {
+          "mean": 1.0,
+          "n": 6
+        },
+        "upstream_table_accuracy": {
+          "mean": 1.0,
+          "n": 6
+        },
+        "evidence_validity": {
+          "mean": 1.0,
+          "n": 12
+        },
+        "evidence_validity_answered": {
+          "mean": 1.0,
+          "n": 6
+        },
+        "correct_refusal": {
+          "mean": 1.0,
+          "n": 12
+        }
+      }
+    },
+    {
+      "mlflow_run_id": "dc44b4486f034257bcb8480c9b0b1c20",
+      "tool_unavailable": 0,
+      "no_answer": 0,
+      "rules_and_model": {
+        "answers": 12,
+        "rules_right": 12,
+        "final_right": 12,
+        "model_asked": 6,
+        "wrong_stopped": 0,
+        "right_stopped": 0,
+        "wrong_agreed": 0,
+        "not_compared": 0
+      },
+      "summary": {
+        "root_cause_accuracy": {
+          "mean": 1.0,
+          "n": 6
+        },
+        "upstream_table_accuracy": {
+          "mean": 1.0,
+          "n": 6
+        },
+        "evidence_validity": {
+          "mean": 1.0,
+          "n": 12
+        },
+        "evidence_validity_answered": {
+          "mean": 1.0,
+          "n": 6
+        },
+        "correct_refusal": {
+          "mean": 1.0,
+          "n": 12
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "heldout-01",
+      "expected": "own_code_change",
+      "answers": [
+        "own_code_change",
+        "own_code_change",
+        "own_code_change"
+      ],
+      "scores": {
+        "root_cause_accuracy": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "upstream_table_accuracy": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "evidence_validity": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "evidence_validity_answered": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "correct_refusal": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "rules": [
+        "own_code_change",
+        "own_code_change",
+        "own_code_change"
+      ],
+      "model": [
+        "agreed",
+        "agreed",
+        "agreed"
+      ],
+      "right": [
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ]
+      ],
+      "fixes": [
+        "Pipeline: undo or correct the last release, then run the pipeline again. It builds silver.claims from the raw rows, which are right. Manual fix needed: the mistake is in our code, not in the data.",
+        "Pipeline: undo or correct the last release, then run the pipeline again. It builds silver.claims from the raw rows, which are right. Manual fix needed: the mistake is in our code, not in the data.",
+        "Pipeline: undo or correct the last release, then run the pipeline again. It builds silver.claims from the raw rows, which are right. Manual fix needed: the mistake is in our code, not in the data."
+      ]
+    },
+    {
+      "id": "heldout-02",
+      "expected": "not enough evidence",
+      "answers": [
+        "not enough evidence",
+        "not enough evidence",
+        "not enough evidence"
+      ],
+      "scores": {
+        "evidence_validity": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "correct_refusal": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "rules": [
+        "not enough evidence",
+        "not enough evidence",
+        "not enough evidence"
+      ],
+      "model": [
+        "not asked",
+        "not asked",
+        "not asked"
+      ],
+      "right": [
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ]
+      ]
+    },
+    {
+      "id": "heldout-03",
+      "expected": "late_reference_file",
+      "answers": [
+        "late_reference_file",
+        "late_reference_file",
+        "late_reference_file"
+      ],
+      "scores": {
+        "root_cause_accuracy": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "upstream_table_accuracy": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "evidence_validity": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "evidence_validity_answered": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "correct_refusal": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "rules": [
+        "late_reference_file",
+        "late_reference_file",
+        "late_reference_file"
+      ],
+      "model": [
+        "agreed",
+        "agreed",
+        "agreed"
+      ],
+      "right": [
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ]
+      ],
+      "fixes": [
+        "Source: ask for the policies file of 2026-11-05. Reload: put it in the landing folder of that day and run the pipeline again. The next run checks every claim again, so claims that were rejected only for this are then accepted. Manual fix needed: SQL cannot replace a file that has not arrived.",
+        "Source: ask for the policies file of 2026-11-05. Reload: put it in the landing folder of that day and run the pipeline again. The next run checks every claim again, so claims that were rejected only for this are then accepted. Manual fix needed: SQL cannot replace a file that has not arrived.",
+        "Source: ask for the policies file of 2026-11-05. Reload: put it in the landing folder of that day and run the pipeline again. The next run checks every claim again, so claims that were rejected only for this are then accepted. Manual fix needed: SQL cannot replace a file that has not arrived."
+      ]
+    },
+    {
+      "id": "heldout-04",
+      "expected": "not enough evidence",
+      "answers": [
+        "not enough evidence",
+        "not enough evidence",
+        "not enough evidence"
+      ],
+      "scores": {
+        "evidence_validity": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "correct_refusal": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "rules": [
+        "not enough evidence",
+        "not enough evidence",
+        "not enough evidence"
+      ],
+      "model": [
+        "not asked",
+        "not asked",
+        "not asked"
+      ],
+      "right": [
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ]
+      ]
+    },
+    {
+      "id": "heldout-05",
+      "expected": "incomplete_file",
+      "answers": [
+        "incomplete_file",
+        "incomplete_file",
+        "incomplete_file"
+      ],
+      "scores": {
+        "root_cause_accuracy": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "upstream_table_accuracy": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "evidence_validity": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "evidence_validity_answered": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "correct_refusal": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "rules": [
+        "incomplete_file",
+        "incomplete_file",
+        "incomplete_file"
+      ],
+      "model": [
+        "agreed",
+        "agreed",
+        "agreed"
+      ],
+      "right": [
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ]
+      ],
+      "fixes": [
+        "Source: ask for the complete customers file of 2026-11-07. Reload: put the complete data in place of `customers/batch_date=2026-11-07/customers.csv` and run a full refresh of bronze.customers and the tables built from it, because a normal run skips a file name that it has loaded before. First check that every older file is still in the landing folder, because a full refresh loads only the files that are there. Manual fix needed: SQL cannot bring back rows that were never sent.",
+        "Source: ask for the complete customers file of 2026-11-07. Reload: put the complete data in place of `customers/batch_date=2026-11-07/customers.csv` and run a full refresh of bronze.customers and the tables built from it, because a normal run skips a file name that it has loaded before. First check that every older file is still in the landing folder, because a full refresh loads only the files that are there. Manual fix needed: SQL cannot bring back rows that were never sent.",
+        "Source: ask for the complete customers file of 2026-11-07. Reload: put the complete data in place of `customers/batch_date=2026-11-07/customers.csv` and run a full refresh of bronze.customers and the tables built from it, because a normal run skips a file name that it has loaded before. First check that every older file is still in the landing folder, because a full refresh loads only the files that are there. Manual fix needed: SQL cannot bring back rows that were never sent."
+      ]
+    },
+    {
+      "id": "heldout-06",
+      "expected": "not enough evidence",
+      "answers": [
+        "not enough evidence",
+        "not enough evidence",
+        "not enough evidence"
+      ],
+      "scores": {
+        "evidence_validity": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "correct_refusal": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "rules": [
+        "not enough evidence",
+        "not enough evidence",
+        "not enough evidence"
+      ],
+      "model": [
+        "not asked",
+        "not asked",
+        "not asked"
+      ],
+      "right": [
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ]
+      ]
+    },
+    {
+      "id": "heldout-07",
+      "expected": "file_sent_twice",
+      "answers": [
+        "file_sent_twice",
+        "file_sent_twice",
+        "file_sent_twice"
+      ],
+      "scores": {
+        "root_cause_accuracy": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "upstream_table_accuracy": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "evidence_validity": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "evidence_validity_answered": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "correct_refusal": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "rules": [
+        "file_sent_twice",
+        "file_sent_twice",
+        "file_sent_twice"
+      ],
+      "model": [
+        "agreed",
+        "agreed",
+        "agreed"
+      ],
+      "right": [
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ]
+      ],
+      "sql_tests": [
+        "Tried on a copy: 1963 rows before and 1800 after, one for each claim. The 163 rows that it leaves out are exact copies of rows that it keeps.",
+        "Tried on a copy: 1963 rows before and 1800 after, one for each claim. The 163 rows that it leaves out are exact copies of rows that it keeps.",
+        "Tried on a copy: 1963 rows before and 1800 after, one for each claim. The 163 rows that it leaves out are exact copies of rows that it keeps."
+      ],
+      "fixes": [
+        "Source: tell them that `claims/batch_date=2026-11-07/claims_2.csv` repeats `claims/batch_date=2026-11-03/claims.csv`, and ask them to send each row only once. Pipeline: read the raw claims with the query below, so that a repeated file changes nothing. It keeps one row for each claim: the one from the earliest batch, then from the file whose file name comes first, then from the first load.",
+        "Source: tell them that `claims/batch_date=2026-11-07/claims_2.csv` repeats `claims/batch_date=2026-11-03/claims.csv`, and ask them to send each row only once. Pipeline: read the raw claims with the query below, so that a repeated file changes nothing. It keeps one row for each claim: the one from the earliest batch, then from the file whose file name comes first, then from the first load.",
+        "Source: tell them that `claims/batch_date=2026-11-07/claims_2.csv` repeats `claims/batch_date=2026-11-03/claims.csv`, and ask them to send each row only once. Pipeline: read the raw claims with the query below, so that a repeated file changes nothing. It keeps one row for each claim: the one from the earliest batch, then from the file whose file name comes first, then from the first load."
+      ]
+    },
+    {
+      "id": "heldout-08",
+      "expected": "not enough evidence",
+      "answers": [
+        "not enough evidence",
+        "not enough evidence",
+        "not enough evidence"
+      ],
+      "scores": {
+        "evidence_validity": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "correct_refusal": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "rules": [
+        "not enough evidence",
+        "not enough evidence",
+        "not enough evidence"
+      ],
+      "model": [
+        "not asked",
+        "not asked",
+        "not asked"
+      ],
+      "right": [
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ]
+      ]
+    },
+    {
+      "id": "heldout-09",
+      "expected": "source_format_changed",
+      "answers": [
+        "source_format_changed",
+        "source_format_changed",
+        "source_format_changed"
+      ],
+      "scores": {
+        "root_cause_accuracy": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "upstream_table_accuracy": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "evidence_validity": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "evidence_validity_answered": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "correct_refusal": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "rules": [
+        "source_format_changed",
+        "source_format_changed",
+        "source_format_changed"
+      ],
+      "model": [
+        "agreed",
+        "agreed",
+        "agreed"
+      ],
+      "right": [
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ]
+      ],
+      "fixes": [
+        "Source: ask whether the change to reported_date was meant, and whether it will stay. Pipeline: change how it is read once that is clear. Manual fix needed: no format that this project knows reads all of the new values.",
+        "Source: ask whether the change to reported_date was meant, and whether it will stay. Pipeline: change how it is read once that is clear. Manual fix needed: no format that this project knows reads all of the new values.",
+        "Source: ask whether the change to reported_date was meant, and whether it will stay. Pipeline: change how it is read once that is clear. Manual fix needed: no format that this project knows reads all of the new values."
+      ]
+    },
+    {
+      "id": "heldout-10",
+      "expected": "not enough evidence",
+      "answers": [
+        "not enough evidence",
+        "not enough evidence",
+        "not enough evidence"
+      ],
+      "scores": {
+        "evidence_validity": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "correct_refusal": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "rules": [
+        "not enough evidence",
+        "not enough evidence",
+        "not enough evidence"
+      ],
+      "model": [
+        "not asked",
+        "not asked",
+        "not asked"
+      ],
+      "right": [
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ]
+      ]
+    },
+    {
+      "id": "heldout-11",
+      "expected": "not enough evidence",
+      "answers": [
+        "not enough evidence",
+        "not enough evidence",
+        "not enough evidence"
+      ],
+      "scores": {
+        "evidence_validity": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "correct_refusal": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "rules": [
+        "not enough evidence",
+        "not enough evidence",
+        "not enough evidence"
+      ],
+      "model": [
+        "not asked",
+        "not asked",
+        "not asked"
+      ],
+      "right": [
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ]
+      ]
+    },
+    {
+      "id": "heldout-12",
+      "expected": "load_repeated_without_cleanup",
+      "answers": [
+        "load_repeated_without_cleanup",
+        "load_repeated_without_cleanup",
+        "load_repeated_without_cleanup"
+      ],
+      "scores": {
+        "root_cause_accuracy": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "upstream_table_accuracy": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "evidence_validity": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "evidence_validity_answered": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "correct_refusal": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "rules": [
+        "load_repeated_without_cleanup",
+        "load_repeated_without_cleanup",
+        "load_repeated_without_cleanup"
+      ],
+      "model": [
+        "agreed",
+        "agreed",
+        "agreed"
+      ],
+      "right": [
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ],
+        [
+          true,
+          true
+        ]
+      ],
+      "sql_tests": [
+        "Tried on a copy: 1058 rows before and 750 after, one for each claim. The 308 rows that it leaves out are exact copies of rows that it keeps.",
+        "Tried on a copy: 1058 rows before and 750 after, one for each claim. The 308 rows that it leaves out are exact copies of rows that it keeps.",
+        "Tried on a copy: 1058 rows before and 750 after, one for each claim. The 308 rows that it leaves out are exact copies of rows that it keeps."
+      ],
+      "fixes": [
+        "Reload: run a full refresh of bronze.claims and the tables built from it. It loads each file once. First check that every older file is still in the landing folder, because a full refresh loads only the files that are there. Pipeline: read the raw claims with the query below, so that a repeated load changes nothing. It keeps one row for each claim: the one from the earliest batch, then from the file whose file name comes first, then from the first load.",
+        "Reload: run a full refresh of bronze.claims and the tables built from it. It loads each file once. First check that every older file is still in the landing folder, because a full refresh loads only the files that are there. Pipeline: read the raw claims with the query below, so that a repeated load changes nothing. It keeps one row for each claim: the one from the earliest batch, then from the file whose file name comes first, then from the first load.",
+        "Reload: run a full refresh of bronze.claims and the tables built from it. It loads each file once. First check that every older file is still in the landing folder, because a full refresh loads only the files that are there. Pipeline: read the raw claims with the query below, so that a repeated load changes nothing. It keeps one row for each claim: the one from the earliest batch, then from the file whose file name comes first, then from the first load."
+      ]
+    }
+  ]
+}
