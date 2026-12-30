@@ -452,11 +452,92 @@ No case ended in "tool unavailable".
 only agree or stop the answer. So the newer scores mostly show how well the rules cover an incident, and say
 little about how well a model reasons.
 
-The 14 incidents are now the development set: the agent was changed until it got them right, so its scores on
-them say little about new incidents. A separate agent wrote 12 more, the held-out set, for that. They
-have not been run yet. The owner reviewed and approved them on 2026-12-30. Both sets now run three times on one version of
-the code, and the results go here. Later runs reuse the first run's tool answers, so repeats vary only in
-the model's part.
+The 14 incidents are now the development set. A separate agent wrote 12 more, the held-out set.
+
+### Final results
+
+Both sets ran three times on 2026-12-30, on the frozen commit `2120df5`. No code, rule or prompt changed
+afterwards. Runs 2 and 3 reused the tool answers of run 1, so the repeats vary only in the model's part. Three
+equal runs therefore do not count as three independent tests.
+
+#### Development set: 14 incidents
+
+| Metric | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| `root_cause_accuracy` | 1.00 (12 of 12) | 1.00 (12 of 12) | 1.00 (12 of 12) |
+| `upstream_table_accuracy` | 1.00 (12 of 12) | 1.00 (12 of 12) | 1.00 (12 of 12) |
+| `correct_refusal` | 1.00 (14 of 14) | 1.00 (14 of 14) | 1.00 (14 of 14) |
+| `evidence_validity` | 1.00 (14 of 14) | 1.00 (14 of 14) | 1.00 (14 of 14) |
+| `evidence_validity_answered` | 1.00 (12 of 12) | 1.00 (12 of 12) | 1.00 (12 of 12) |
+
+| Case | Expected | Rules alone | Model | Final answer, runs 1, 2 and 3 |
+|---|---|---|---|---|
+| triage-01 | Late reference file | Right | Agreed | Right, right, right |
+| triage-02 | Late reference file | Right | Agreed | Right, right, right |
+| triage-03 | File sent twice | Right | Agreed | Right, right, right |
+| triage-04 | File sent twice | Right | Agreed | Right, right, right |
+| triage-05 | Load repeated without cleanup | Right | Agreed | Right, right, right |
+| triage-06 | Load repeated without cleanup | Right | Agreed | Right, right, right |
+| triage-07 | Changed source format | Right | Agreed | Right, right, right |
+| triage-08 | Changed source format | Right | Agreed | Right, right, right |
+| triage-09 | Incomplete file | Right | Agreed | Right, right, right |
+| triage-10 | Incomplete file | Right | Agreed | Right, right, right |
+| triage-11 | Own code change | Right | Agreed | Right, right, right |
+| triage-12 | Own code change | Right | Agreed | Right, right, right |
+| triage-13 | Not enough evidence | Right | Not asked | Right, right, right |
+| triage-14 | Not enough evidence | Right | Not asked | Right, right, right |
+
+**Failures:** none. No case ended in "tool unavailable". The agent was changed until it got these
+incidents right, so this shows that the fixes work and not how good the agent is on new incidents.
+
+#### Held-out set: 12 incidents
+
+| Metric | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| `root_cause_accuracy` | 1.00 (6 of 6) | 1.00 (6 of 6) | 1.00 (6 of 6) |
+| `upstream_table_accuracy` | 1.00 (6 of 6) | 1.00 (6 of 6) | 1.00 (6 of 6) |
+| `correct_refusal` | 1.00 (12 of 12) | 1.00 (12 of 12) | 1.00 (12 of 12) |
+| `evidence_validity` | 1.00 (12 of 12) | 1.00 (12 of 12) | 1.00 (12 of 12) |
+| `evidence_validity_answered` | 1.00 (6 of 6) | 1.00 (6 of 6) | 1.00 (6 of 6) |
+
+| Case | Expected | Rules alone | Model | Final answer, runs 1, 2 and 3 |
+|---|---|---|---|---|
+| heldout-01 | Own code change | Right | Agreed | Right, right, right |
+| heldout-02 | Not enough evidence | Right | Not asked | Right, right, right |
+| heldout-03 | Late reference file | Right | Agreed | Right, right, right |
+| heldout-04 | Not enough evidence | Right | Not asked | Right, right, right |
+| heldout-05 | Incomplete file | Right | Agreed | Right, right, right |
+| heldout-06 | Not enough evidence | Right | Not asked | Right, right, right |
+| heldout-07 | File sent twice | Right | Agreed | Right, right, right |
+| heldout-08 | Not enough evidence | Right | Not asked | Right, right, right |
+| heldout-09 | Changed source format | Right | Agreed | Right, right, right |
+| heldout-10 | Not enough evidence | Right | Not asked | Right, right, right |
+| heldout-11 | Not enough evidence | Right | Not asked | Right, right, right |
+| heldout-12 | Load repeated without cleanup | Right | Agreed | Right, right, right |
+
+**Failures:** none. No case ended in "tool unavailable". A separate agent wrote these incidents without seeing the
+agent's code or prompts, and the owner approved them before the only time they were run.
+
+#### Rules alone, and rules plus model
+
+| Set | Answers | Rules alone right | Rules plus model right | Model asked | Wrong answers stopped | Right answers stopped |
+|---|---|---|---|---|---|---|
+| Development | 42 | 42 | 42 | 36 | 0 | 0 |
+| Held-out | 36 | 36 | 36 | 18 | 0 | 0 |
+
+**In these runs the model changed nothing.** The rules made no mistake, so there was no wrong answer to stop,
+and the model stopped no right one. Whether it would catch a wrong diagnosis is not shown. The model is
+asked only if the rules name a cause, so every refusal came from the rules.
+
+**Known limits of these results**
+
+- The held-out set is small: 12 incidents, with one for each cause. A perfect score on it does not mean that the
+  agent is always right.
+- The incidents are made up. Each has one of the six causes that the rules know, or must be refused. No real
+  incident has been tested yet.
+- The model can wrongly stop a right answer. In an earlier check on 48 other incidents, three times each, it
+  stopped 1 of 144.
+- No metric covers the proposed fixes. Every query that was offered worked on a copy, with the row counts recorded.
 
 ## Run it
 

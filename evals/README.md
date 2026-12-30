@@ -175,7 +175,7 @@ told which run to look at. Nothing is saved as a proposal.
 | Set | Cases | Use |
 |---|---|---|
 | Development, [golden/triage.yaml](golden/triage.yaml) | 14, written by Claude Code: two for each cause, and two that must be refused | The agent was built and changed on these, so the scores show what works and not how good it is |
-| Held-out, [golden/triage_heldout.yaml](golden/triage_heldout.yaml) | 12, written by a separate agent: one for each cause, and six that must be refused | Reviewed and approved by the owner on 2026-12-30. Run once, on frozen code |
+| Held-out, [golden/triage_heldout.yaml](golden/triage_heldout.yaml) | 12, written by a separate agent: one for each cause, and six that must be refused | Reviewed and approved by the owner on 2026-12-30. Used once, for three runs on the frozen commit `2120df5` |
 
 The separate agent worked from [triage_case_brief.md](triage_case_brief.md) in a folder of its own, without the
 code, prompts, scores or planned fixes. An earlier set was replaced before it was ever run, because its
@@ -253,7 +253,7 @@ The five in `golden/rag.yaml` were drafted with AI assistance and reviewed by th
 [thresholds.yaml](thresholds.yaml) holds the minimums the owner approved.
 [thresholds.proposed.yaml](thresholds.proposed.yaml) records how each was set. `faithfulness`,
 `partial_answer_accuracy` and `premise_correction` are report only. For `triage`, `evidence_validity` must
-be 1.00 on the development set, and on the held-out set once it has been run. Its other scores are report
+be 1.00 on the development set and on the held-out set. Its other scores are report
 only.
 
 CI has no Databricks login, so its eval gate does not run the eval. It checks the summary that the
